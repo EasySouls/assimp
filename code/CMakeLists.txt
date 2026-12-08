@@ -1,6 +1,6 @@
 # Open Asset Import Library (assimp)
 # ----------------------------------------------------------------------
-# Copyright (c) 2006-2025, assimp team
+# Copyright (c) 2006-2026, assimp team
 #
 # All rights reserved.
 #
@@ -457,6 +457,7 @@ ADD_ASSIMP_IMPORTER( MDL
   AssetLib/MDL/MDLLoader.h
   AssetLib/MDL/MDLMaterialLoader.cpp
   AssetLib/MDL/HalfLife/HalfLifeMDLBaseHeader.h
+  AssetLib/MDL/HalfLife/HL1DataBuffer.h
   AssetLib/MDL/HalfLife/HL1FileData.h
   AssetLib/MDL/HalfLife/HL1MDLLoader.cpp
   AssetLib/MDL/HalfLife/HL1MDLLoader.h
@@ -602,6 +603,12 @@ ADD_ASSIMP_IMPORTER( XGL
   AssetLib/XGL/XGLLoader.h
 )
 
+SET( FBX_COMMON_SRCS
+  AssetLib/FBX/FBXUtil.h
+  AssetLib/FBX/FBXUtil.cpp
+  AssetLib/FBX/FBXCommon.h
+)
+
 ADD_ASSIMP_IMPORTER( FBX
   AssetLib/FBX/FBXImporter.cpp
   AssetLib/FBX/FBXCompileConfig.h
@@ -613,8 +620,6 @@ ADD_ASSIMP_IMPORTER( FBX
   AssetLib/FBX/FBXImportSettings.h
   AssetLib/FBX/FBXConverter.h
   AssetLib/FBX/FBXConverter.cpp
-  AssetLib/FBX/FBXUtil.h
-  AssetLib/FBX/FBXUtil.cpp
   AssetLib/FBX/FBXDocument.h
   AssetLib/FBX/FBXDocument.cpp
   AssetLib/FBX/FBXProperties.h
@@ -628,7 +633,6 @@ ADD_ASSIMP_IMPORTER( FBX
   AssetLib/FBX/FBXDeformer.cpp
   AssetLib/FBX/FBXBinaryTokenizer.cpp
   AssetLib/FBX/FBXDocumentUtil.cpp
-  AssetLib/FBX/FBXCommon.h
 )
 
 if (NOT ASSIMP_NO_EXPORT)
@@ -943,17 +947,14 @@ IF (ASSIMP_BUILD_VRML_IMPORTER)
     message("****")
     message("\n\n**** Cloning meshlab repo, git tag ${Meshlab_GIT_TAG}\n\n")
 
-    # Use CMAKE_CURRENT_SOURCE_DIR which provides assimp-local path (CMAKE_SOURCE_DIR is
-    # relative to top-level/main project)
-    set(Meshlab_BASE_ABSPATH "${CMAKE_CURRENT_SOURCE_DIR}/../contrib/meshlab")
-
     # Note: Depending on user's OS, build environment etc it may be necessary to change line endings of
     #       "patches/meshlab.patch" file from CRLF to LF in order for patch operation to succeed
     # Patch required to
     #  - replace QtXml w/pugixml
     #  - disable meshlab cmake scripts to prevent breaking assimp build
     #  - address compiler warnings to avoid breaking build for users who wisely treat warnings-as-errors
-    set(Meshlab_PATCH_CMD git apply ${Meshlab_BASE_ABSPATH}/patches/meshlab.patch)
+    set(Meshlab_PATCHFILE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../contrib/meshlab/patches/meshlab.patch")
+    set(Meshlab_PATCH_CMD git apply ${Meshlab_PATCHFILE_PATH})
 
     # Note: cloning entire meshlab repo is wasteful since we require literally only two source files.
     #       There is a technique using "git archive" e.g.
@@ -969,9 +970,6 @@ IF (ASSIMP_BUILD_VRML_IMPORTER)
     #       block (wait) as long as necessary until cloning is complete, so we immediately have full
     #       access to the cloned source files
     include(FetchContent)
-    set(Meshlab_REPO_ABSPATH "${Meshlab_BASE_ABSPATH}/autoclone")
-    # Only want to clone once (on Android, using SOURCE_DIR will clone per-ABI (x86, x86_64 etc))
-    set(FETCHCONTENT_BASE_DIR ${Meshlab_REPO_ABSPATH})
     set(FETCHCONTENT_QUIET on) # Turn off to troubleshoot repo clone problems
     set(FETCHCONTENT_UPDATES_DISCONNECTED on) # Prevent other ABIs from re-cloning/re-patching etc
     set(Meshlab_GIT_REPO "https://github.com/cnr-isti-vclab/meshlab")
@@ -984,13 +982,17 @@ IF (ASSIMP_BUILD_VRML_IMPORTER)
     FetchContent_MakeAvailable(meshlab_repo)
     message("**** Finished cloning meshlab repo")
     message("****")
-    set(Meshlab_SRC_ABSPATH "${Meshlab_REPO_ABSPATH}/meshlab_repo-src/src/meshlabplugins/io_x3d/vrml")
+    set(Meshlab_REPO_BASEPATH "${CMAKE_BINARY_DIR}/_deps/meshlab_repo-src/src")
+    set(Meshlab_SRC_ABSPATH "${Meshlab_REPO_BASEPATH}/meshlabplugins/io_x3d/vrml")
     set(Meshlab_SRCS
             ${Meshlab_SRC_ABSPATH}/Parser.cpp
             ${Meshlab_SRC_ABSPATH}/Scanner.cpp
     )
-    set(Meshlab_INCLUDE_DIRS "${Meshlab_SRC_ABSPATH}")
-    INCLUDE_DIRECTORIES(${Meshlab_INCLUDE_DIRS})
+    INCLUDE_DIRECTORIES(
+            ${Meshlab_SRC_ABSPATH}
+            # Add this to avoid include of generic-looking "Parser.h" (for sonarCloud)
+            ${Meshlab_REPO_BASEPATH}
+    )
     MESSAGE(STATUS "VRML enabled")
 ELSE() # IF (ASSIMP_BUILD_VRML_IMPORTER)
     set(Meshlab_SRCS "")
@@ -998,34 +1000,35 @@ ELSE() # IF (ASSIMP_BUILD_VRML_IMPORTER)
 ENDIF() # IF (ASSIMP_BUILD_VRML_IMPORTER)
 
 # USD/USDA/USDC/USDZ support
-# tinyusdz
+# tinyusdz (rebranded as "lightusd" late 2026)
 IF (ASSIMP_BUILD_USD_IMPORTER)
     if (ASSIMP_BUILD_USD_VERBOSE_LOGS)
         ADD_DEFINITIONS( -DASSIMP_USD_VERBOSE_LOGS)
     endif ()
-    # Use CMAKE_CURRENT_SOURCE_DIR which provides assimp-local path (CMAKE_SOURCE_DIR is
-    # relative to top-level/main project)
-    set(Tinyusdz_BASE_ABSPATH "${CMAKE_CURRENT_SOURCE_DIR}/../contrib/tinyusdz")
-    set(Tinyusdz_REPO_ABSPATH "${Tinyusdz_BASE_ABSPATH}/autoclone")
 
+    message("****")
     # Note: ALWAYS specify a git commit hash (or tag) instead of a branch name; using a branch
     #       name can lead to non-deterministic (unpredictable) results since the code is potentially
     #       in flux
-    # "dev" branch, 14 Mar 2025
-    set(TINYUSDZ_GIT_TAG "6050eef932f7d2788656d63297aa488fb0961ed1")
-    message("****")
-    message("\n\n**** Cloning tinyusdz repo, git tag ${TINYUSDZ_GIT_TAG}\n\n")
+    if (ASSIMP_USD_BETA)
+        # "main" branch, 9 Nov 2026 (after tinyusdz -> lightusd "rebrand")
+        set(TINYUSDZ_GIT_TAG "2229f7d425df4d8d338e88080dc5c48d7ecb76b2")
+        message("\n\n**** Cloning latest tinyusdz repo, git tag ${TINYUSDZ_GIT_TAG}\n\n")
+    else () # if (ASSIMP_USD_BETA)
+        # "dev" branch, 14 Mar 2025
+        set(TINYUSDZ_GIT_TAG "6050eef932f7d2788656d63297aa488fb0961ed1")
+        message("\n\n**** Cloning legacy tinyusdz repo, git tag ${TINYUSDZ_GIT_TAG}\n\n")
+    endif () # if (ASSIMP_USD_BETA)
 
     # Patch required to build arm32 on android
-    set(TINYUSDZ_PATCH_CMD git apply ${Tinyusdz_BASE_ABSPATH}/patches/tinyusdz.patch)
+    set(TINYUSDZ_PATCHFILE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../contrib/tinyusdz/patches/tinyusdz.patch")
+    set(TINYUSDZ_PATCH_CMD git apply ${TINYUSDZ_PATCHFILE_PATH})
 
     # Note: CMake's "FetchContent" (which executes at configure time) is much better for this use case
     #       than "ExternalProject" (which executes at build time); we just want to clone a repo and
     #       block (wait) as long as necessary until cloning is complete, so we immediately have full
     #       access to the cloned source files
     include(FetchContent)
-    # Only want to clone once (on Android, using SOURCE_DIR will clone per-ABI (x86, x86_64 etc))
-    set(FETCHCONTENT_BASE_DIR ${Tinyusdz_REPO_ABSPATH})
     set(FETCHCONTENT_QUIET on) # Turn off to troubleshoot repo clone problems
     set(FETCHCONTENT_UPDATES_DISCONNECTED on) # Prevent other ABIs from re-cloning/re-patching etc
     FetchContent_Declare(
@@ -1039,7 +1042,7 @@ IF (ASSIMP_BUILD_USD_IMPORTER)
     message("**** Finished cloning tinyusdz repo")
     message("****")
 
-    set(Tinyusdz_SRC_ABSPATH "${Tinyusdz_REPO_ABSPATH}/tinyusdz_repo-src/src")
+    set(Tinyusdz_SRC_ABSPATH "${CMAKE_BINARY_DIR}/_deps/tinyusdz_repo-src/src")
     set(Tinyusdz_SRCS
             ${Tinyusdz_SRC_ABSPATH}/ascii-parser.cc
             ${Tinyusdz_SRC_ABSPATH}/ascii-parser-basetype.cc
@@ -1064,12 +1067,7 @@ IF (ASSIMP_BUILD_USD_IMPORTER)
             ${Tinyusdz_SRC_ABSPATH}/stage.cc
             ${Tinyusdz_SRC_ABSPATH}/str-util.cc
             ${Tinyusdz_SRC_ABSPATH}/tiny-format.cc
-            ${Tinyusdz_SRC_ABSPATH}/tinyusdz.cc
             ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval.cc
-            ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed.cc
-            ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed-animatable.cc
-            ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed-animatable-fallback.cc
-            ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed-fallback.cc
             ${Tinyusdz_SRC_ABSPATH}/tydra/facial.cc
             ${Tinyusdz_SRC_ABSPATH}/tydra/prim-apply.cc
             ${Tinyusdz_SRC_ABSPATH}/tydra/render-data.cc
@@ -1089,6 +1087,164 @@ IF (ASSIMP_BUILD_USD_IMPORTER)
             ${Tinyusdz_SRC_ABSPATH}/xform.cc
     )
 
+    if (ASSIMP_USD_BETA)
+        set(Tinyusdz_SRCS ${Tinyusdz_SRCS}
+                ${Tinyusdz_SRC_ABSPATH}/ascii-parser-basetype-inst.cc
+                ${Tinyusdz_SRC_ABSPATH}/ascii-parser-entry.cc
+                ${Tinyusdz_SRC_ABSPATH}/ascii-parser-props.cc
+                ${Tinyusdz_SRC_ABSPATH}/core/color-transform.cc
+                ${Tinyusdz_SRC_ABSPATH}/composition-reconstruct.cc
+                ${Tinyusdz_SRC_ABSPATH}/core/instance-key.cc
+                ${Tinyusdz_SRC_ABSPATH}/core/logger.cc
+                ${Tinyusdz_SRC_ABSPATH}/core/path-expression.cc
+                ${Tinyusdz_SRC_ABSPATH}/core/path-expression-eval.cc
+                ${Tinyusdz_SRC_ABSPATH}/crate-reader-arrays.cc
+                ${Tinyusdz_SRC_ABSPATH}/crate-reader-paths.cc
+                ${Tinyusdz_SRC_ABSPATH}/crate-reader-timesamples.cc
+                ${Tinyusdz_SRC_ABSPATH}/crate-reader-values.cc
+                ${Tinyusdz_SRC_ABSPATH}/crate-writer.cc
+                ${Tinyusdz_SRC_ABSPATH}/crate-writer-inline.cc
+                ${Tinyusdz_SRC_ABSPATH}/crate-writer-values.cc
+                ${Tinyusdz_SRC_ABSPATH}/enum-handlers.cc
+                ${Tinyusdz_SRC_ABSPATH}/hash-util.cc
+                ${Tinyusdz_SRC_ABSPATH}/layer.cc
+                ${Tinyusdz_SRC_ABSPATH}/lightusd.cc
+                ${Tinyusdz_SRC_ABSPATH}/parser-timing.cc
+                ${Tinyusdz_SRC_ABSPATH}/pprint-ar.cc
+                ${Tinyusdz_SRC_ABSPATH}/pprint-enum.cc
+                ${Tinyusdz_SRC_ABSPATH}/pprint-geom.cc
+                ${Tinyusdz_SRC_ABSPATH}/pprint-light.cc
+                ${Tinyusdz_SRC_ABSPATH}/pprint-media.cc
+                ${Tinyusdz_SRC_ABSPATH}/pprint-meta.cc
+                ${Tinyusdz_SRC_ABSPATH}/pprint-physics.cc
+                ${Tinyusdz_SRC_ABSPATH}/pprint-shader.cc
+                ${Tinyusdz_SRC_ABSPATH}/pprint-skel.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct2.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct3.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-ar.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-geom.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-geom2.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-geom3.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-lightprim.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-media.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-physics.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-physics2.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-physics3.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-physics4.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-shader.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-shader2.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-shader3.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-shader4.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-reconstruct-vol.cc
+                ${Tinyusdz_SRC_ABSPATH}/prim-types-schema.cc
+                ${Tinyusdz_SRC_ABSPATH}/sconv-ar.cc
+                ${Tinyusdz_SRC_ABSPATH}/sconv-geom.cc
+                ${Tinyusdz_SRC_ABSPATH}/sconv-layer.cc
+                ${Tinyusdz_SRC_ABSPATH}/sconv-light.cc
+                ${Tinyusdz_SRC_ABSPATH}/sconv-media.cc
+                ${Tinyusdz_SRC_ABSPATH}/sconv-physics.cc
+                ${Tinyusdz_SRC_ABSPATH}/sconv-shader.cc
+                ${Tinyusdz_SRC_ABSPATH}/sconv-skel.cc
+                ${Tinyusdz_SRC_ABSPATH}/imageio/png-stream.cc
+                ${Tinyusdz_SRC_ABSPATH}/imageproc/simd.cc
+                ${Tinyusdz_SRC_ABSPATH}/next/c/spline.c
+                ${Tinyusdz_SRC_ABSPATH}/spline-binary.cc
+                ${Tinyusdz_SRC_ABSPATH}/stage-converter.cc
+                ${Tinyusdz_SRC_ABSPATH}/timesamples.cc
+                ${Tinyusdz_SRC_ABSPATH}/timesamples-eval.cc
+                ${Tinyusdz_SRC_ABSPATH}/timesamples-pprint.cc
+                ${Tinyusdz_SRC_ABSPATH}/tiny-string.cc
+                ${Tinyusdz_SRC_ABSPATH}/tsd/tsd-bilinear.cc
+                ${Tinyusdz_SRC_ABSPATH}/tsd/tsd-catmark.cc
+                ${Tinyusdz_SRC_ABSPATH}/tsd/tsd-fvar.cc
+                ${Tinyusdz_SRC_ABSPATH}/tsd/tsd-lightusd.cc
+                ${Tinyusdz_SRC_ABSPATH}/tsd/tsd-loop.cc
+                ${Tinyusdz_SRC_ABSPATH}/tsd/tsd-refine.cc
+                ${Tinyusdz_SRC_ABSPATH}/tsd/tsd-topology.cc
+                ${Tinyusdz_SRC_ABSPATH}/tsd/tsd-validate.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed-all.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed-inst-array.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed-inst-scalar.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/bone-util.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/color-management.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/common-utils.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/materialx-to-json.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/raytracing-scene-converter.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/next/render-converter.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/next/render-converter-material.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-analytic-basic.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-analytic-solid.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-anim.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-anim-light.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-anim-property.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-anim-skeleton.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-anim-value-clip.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-dedup.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-deferred.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-hierarchy.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-instancer.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-material.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-material-assembly.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-material-mtlx.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-material-signature.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-mesh.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-mesh-tangent.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-mesh-visitor.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-optimize.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-pprint.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-stage-instances.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-state.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-texture.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/render-data-xform-anim.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/scene-access-blendshape.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/scene-access-collection.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/scene-access-primvar.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/scene-access-property.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/scene-access-property-names.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/scene-access-skeleton.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/scene-access-terminal.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/scene-access-xform-node.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/texture-util.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/vol/volume-field.cc
+                ${Tinyusdz_SRC_ABSPATH}/unicode-xid-c.c
+                ${Tinyusdz_SRC_ABSPATH}/usda-reader-reconstruct-1.cc
+                ${Tinyusdz_SRC_ABSPATH}/usda-reader-reconstruct-2.cc
+                ${Tinyusdz_SRC_ABSPATH}/usda-reader-reconstruct-3.cc
+                ${Tinyusdz_SRC_ABSPATH}/usda-reader-reconstruct-4.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdc-reader-prim.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdc-reader-prim-parse.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdc-reader-prim-reconstruct-1.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdc-reader-prim-reconstruct-2.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdc-reader-prim-reconstruct-3.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdc-reader-prim-reconstruct-4.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdc-reader-property.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdc-reader-reconstruct.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdGeom-accessors.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-role-a.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-role-b.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-scalar-a.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-scalar-b.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-vec-a.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-vec-b.cc
+                ${Tinyusdz_SRC_ABSPATH}/usdVol.cc
+                ${Tinyusdz_SRC_ABSPATH}/value-eval-util.cc
+                ${Tinyusdz_SRC_ABSPATH}/value-pprint-dispatch.cc
+                ${Tinyusdz_SRC_ABSPATH}/value-pprint-prim.cc
+                ${Tinyusdz_SRC_ABSPATH}/value-types-cast.cc
+                ${Tinyusdz_SRC_ABSPATH}/value-types-lerp.cc
+                ${Tinyusdz_SRC_ABSPATH}/value-types-matrix.cc
+                ${Tinyusdz_SRC_ABSPATH}/value-types-typename.cc
+        )
+    else () # if (ASSIMP_USD_BETA)
+        set(Tinyusdz_SRCS ${Tinyusdz_SRCS}
+                ${Tinyusdz_SRC_ABSPATH}/tinyusdz.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed-animatable.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed-animatable-fallback.cc
+                ${Tinyusdz_SRC_ABSPATH}/tydra/attribute-eval-typed-fallback.cc
+        )
+    endif () # if (ASSIMP_USD_BETA)
+
     set(Tinyusdz_DEP_SOURCES
             ${Tinyusdz_SRC_ABSPATH}/external/fpng.cpp
             #${Tinyusdz_SRC_ABSPATH}/external/staticstruct.cc
@@ -1100,6 +1256,47 @@ IF (ASSIMP_BUILD_USD_IMPORTER)
             ${Tinyusdz_SRC_ABSPATH}/lz4-compression.cc
             ${Tinyusdz_SRC_ABSPATH}/lz4/lz4.c
     )
+
+    if (ASSIMP_USD_BETA)
+        set(Tinyusdz_DEP_SOURCES ${Tinyusdz_DEP_SOURCES}
+                ${Tinyusdz_SRC_ABSPATH}/external/mikktspace/mikktspace.c
+                ${Tinyusdz_SRC_ABSPATH}/external/miniz.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_io.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_lifecycle.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tvdb_memory.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_mesh.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_sdf_tree.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_sparse.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_sparse_tools.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_sparse_tree.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_thread.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_to_nanovdb.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_tree.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_volume.c
+                ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_winding.c
+        )
+        # For convenience of users following best practices and treating
+        # warnings-as-errors, surgically prevent known warnings from breaking build
+        if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            set_source_files_properties(
+                    ${Tinyusdz_SRC_ABSPATH}/lightusd.cc
+                    PROPERTIES COMPILE_OPTIONS "-Wno-error=unused-const-variable")
+            set_source_files_properties(
+                    ${Tinyusdz_SRC_ABSPATH}/external/tinyvdb/tinyvdb_io.c
+                    PROPERTIES COMPILE_OPTIONS "-Wno-error=unused-function;-Wno-error=unused-variable")
+        endif () # if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        if (CMAKE_C_COMPILER_ID MATCHES "Clang")
+            set_source_files_properties(
+                    ${Tinyusdz_SRC_ABSPATH}/usdGeom-accessors.cc
+                    ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-role-a.cc
+                    ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-role-b.cc
+                    ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-scalar-a.cc
+                    ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-scalar-b.cc
+                    ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-vec-a.cc
+                    ${Tinyusdz_SRC_ABSPATH}/usdGeom-primvar-inst-vec-b.cc
+                    PROPERTIES COMPILE_OPTIONS "-Wno-error=user-defined-warnings")
+        endif () # if (CMAKE_C_COMPILER_ID MATCHES "Clang")
+    endif () # if (ASSIMP_USD_BETA)
 
     set(tinyusdz_INCLUDE_DIRS "${Tinyusdz_SRC_ABSPATH}")
     INCLUDE_DIRECTORIES(${tinyusdz_INCLUDE_DIRS})
@@ -1318,17 +1515,11 @@ if(MSVC10)
   endif()
 endif()
 
-IF( MSVC OR "${CMAKE_CXX_SIMULATE_ID}" MATCHES "MSVC") # clang with MSVC ABI
-  ADD_DEFINITIONS( -D_SCL_SECURE_NO_WARNINGS )
-  ADD_DEFINITIONS( -D_CRT_SECURE_NO_WARNINGS )
-endif ()
-
 IF(NOT ASSIMP_HUNTER_ENABLED)
   if (UNZIP_FOUND)
     SET (unzip_compile_SRCS "")
   else ()
     SET (unzip_compile_SRCS ${unzip_SRCS})
-    INCLUDE_DIRECTORIES( "../contrib/unzip/" )
   endif ()
 ENDIF()
 
@@ -1359,6 +1550,8 @@ SET( assimp_src
   # Model Support
   ${ASSIMP_LOADER_SRCS}
   ${ASSIMP_EXPORTER_SRCS}
+
+  ${FBX_COMMON_SRCS}
 
   # Third-party libraries
   ${unzip_compile_SRCS}
@@ -1415,7 +1608,6 @@ add_compile_options(
 IF (ASSIMP_WARNINGS_AS_ERRORS)
   MESSAGE(STATUS "Treating all warnings as errors (for assimp library only)")
   IF (MSVC)
-
     IF(CMAKE_CXX_COMPILER_ID MATCHES "Clang" ) # clang-cl
       TARGET_COMPILE_OPTIONS(assimp PRIVATE -Wall -Werror
         -Wno-microsoft-enum-value
@@ -1478,6 +1670,9 @@ ENDIF()
 
 # adds C_FLAGS required to compile zip.c on old GCC 4.x compiler
 TARGET_COMPILE_FEATURES(assimp PRIVATE c_std_99)
+
+# Public headers use inline constexpr that requires at least C++17
+TARGET_COMPILE_FEATURES(assimp PUBLIC cxx_std_17)
 
 TARGET_INCLUDE_DIRECTORIES ( assimp PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../include>
@@ -1601,7 +1796,11 @@ ENDIF()
 # assimp can #include "unzip.h"
 IF(NOT ASSIMP_HUNTER_ENABLED)
   if (UNZIP_FOUND)
-    INCLUDE_DIRECTORIES(${UNZIP_INCLUDE_DIRS})
+    if (CMAKE_INCLUDE_DIRECTORIES_BEFORE)
+      TARGET_INCLUDE_DIRECTORIES(assimp BEFORE PRIVATE ${UNZIP_INCLUDE_DIRS})
+    else()
+      TARGET_INCLUDE_DIRECTORIES(assimp PRIVATE ${UNZIP_INCLUDE_DIRS})
+    endif()
     # TODO if cmake required version has been updated to >3.12.0, collapse this to the second case only
     if(${CMAKE_VERSION} VERSION_LESS "3.12.0")
       TARGET_LINK_LIBRARIES(assimp ${UNZIP_LIBRARIES})
@@ -1609,7 +1808,11 @@ IF(NOT ASSIMP_HUNTER_ENABLED)
       TARGET_LINK_LIBRARIES(assimp ${UNZIP_LINK_LIBRARIES})
     endif()
   else ()
-    INCLUDE_DIRECTORIES("../")
+    if (CMAKE_INCLUDE_DIRECTORIES_BEFORE)
+      TARGET_INCLUDE_DIRECTORIES(assimp BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../contrib/unzip")
+    else()
+      TARGET_INCLUDE_DIRECTORIES(assimp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../contrib/unzip")
+    endif()
   endif ()
 ENDIF()
 

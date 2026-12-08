@@ -2,7 +2,7 @@
 Open Asset Import Library (assimp)
 ----------------------------------------------------------------------
 
-Copyright (c) 2006-2025, assimp team
+Copyright (c) 2006-2026, assimp team
 
 All rights reserved.
 
@@ -44,31 +44,33 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
 #ifndef ASSIMP_BUILD_NO_USD_IMPORTER
+
+#include "USDLoaderImplTinyusdz.h"
+#include "USDLoaderImplTinyusdzHelper.h"
+#include "USDLoaderUtil.h"
+#include "USDPreprocessor.h"
+#include "io-util.hh" // namespace lightusd::io
+#include "tydra/scene-access.hh"
+#include "tydra/shader-network.hh"
+
 #include <memory>
 #include <sstream>
 
 // internal headers
-#include <assimp/ai_assert.h>
-#include <assimp/anim.h>
+#include "assimp/MemoryIOWrapper.h"
 #include <assimp/CreateAnimMesh.h>
 #include <assimp/DefaultIOSystem.h>
-#include <assimp/DefaultLogger.hpp>
-#include <assimp/fast_atof.h>
-#include <assimp/Importer.hpp>
-#include <assimp/importerdesc.h>
 #include <assimp/IOStreamBuffer.h>
-#include <assimp/IOSystem.hpp>
-#include "assimp/MemoryIOWrapper.h"
-#include <assimp/StringUtils.h>
 #include <assimp/StreamReader.h>
+#include <assimp/StringUtils.h>
+#include <assimp/ai_assert.h>
+#include <assimp/anim.h>
+#include <assimp/fast_atof.h>
+#include <assimp/importerdesc.h>
+#include <assimp/DefaultLogger.hpp>
+#include <assimp/IOSystem.hpp>
+#include <assimp/Importer.hpp>
 
-#include "io-util.hh" // namespace tinyusdz::io
-#include "tydra/scene-access.hh"
-#include "tydra/shader-network.hh"
-#include "USDLoaderImplTinyusdzHelper.h"
-#include "USDLoaderImplTinyusdz.h"
-#include "USDLoaderUtil.h"
-#include "USDPreprocessor.h"
 
 #include "../../../contrib/tinyusdz/assimp_tinyusdz_logging.inc"
 
@@ -77,17 +79,18 @@ namespace {
 }
 
 namespace Assimp {
-using namespace std;
 
-void USDImporterImplTinyusdz::InternReadFile(
-        const std::string &pFile,
-        aiScene *pScene,
-        IOSystem *pIOHandler) {
+using Assimp::tinyUsdzMat4ToAiMat4;
+using Assimp::tinyusdzNodeTypeFor;
+using lightusd::tydra::NodeType;
+using namespace lightusd::tydra;
+
+void USDImporterImplTinyusdz::InternReadFile(const std::string &pFile, aiScene *pScene, IOSystem *pIOHandler) {
     // Grab filename for logging purposes
     size_t pos = pFile.find_last_of('/');
-    string basePath = pFile.substr(0, pos);
-    string nameWExt = pFile.substr(pos + 1);
-    stringstream ss;
+    std::string basePath = pFile.substr(0, pos);
+    std::string nameWExt = pFile.substr(pos + 1);
+    std::stringstream ss;
     ss.str("");
     ss << "InternReadFile(): model" << nameWExt;
     TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
@@ -108,8 +111,8 @@ void USDImporterImplTinyusdz::InternReadFile(
     }
 
     bool ret{ false };
-    tinyusdz::USDLoadOptions options;
-    tinyusdz::Stage stage;
+    lightusd::USDLoadOptions options;
+    lightusd::Stage stage;
     std::string warn, err;
     bool is_usdz{ false };
     if (isUsdc(pFile)) {
@@ -160,17 +163,18 @@ void USDImporterImplTinyusdz::InternReadFile(
         TINYUSDZLOGE(TAG, "%s", ss.str().c_str());
         return;
     }
-    tinyusdz::tydra::RenderScene render_scene;
-    tinyusdz::tydra::RenderSceneConverter converter;
-    tinyusdz::tydra::RenderSceneConverterEnv env(stage);
-    std::string usd_basedir = tinyusdz::io::GetBaseDir(pFile);
+    
+    RenderScene render_scene;
+    RenderSceneConverter converter;
+    RenderSceneConverterEnv env(stage);
+    std::string usd_basedir = lightusd::io::GetBaseDir(pFile);
     env.set_search_paths({ usd_basedir }); // {} needed to convert to vector of char
 
     // NOTE: Pointer address of usdz_asset must be valid until the call of RenderSceneConverter::ConvertToRenderScene.
-    tinyusdz::USDZAsset usdz_asset;
+    lightusd::USDZAsset usdz_asset;
     if (is_usdz) {
-        bool is_read_USDZ_asset = is_load_from_mem ? tinyusdz::ReadUSDZAssetInfoFromMemory(in_mem_data.data(), in_mem_data.size(), false, &usdz_asset, &warn, &err) :
-                                                     tinyusdz::ReadUSDZAssetInfoFromFile(pFile, &usdz_asset, &warn, &err);
+        bool is_read_USDZ_asset = is_load_from_mem ? lightusd::ReadUSDZAssetInfoFromMemory(in_mem_data.data(), in_mem_data.size(), false, &usdz_asset, &warn, &err) :
+                                                     lightusd::ReadUSDZAssetInfoFromFile(pFile, &usdz_asset, &warn, &err);
         if (!is_read_USDZ_asset) {
             if (!warn.empty()) {
                 ss.str("");
@@ -191,8 +195,8 @@ void USDImporterImplTinyusdz::InternReadFile(
             TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
         }
 
-        tinyusdz::AssetResolutionResolver arr;
-        if (!tinyusdz::SetupUSDZAssetResolution(arr, &usdz_asset)) {
+        lightusd::AssetResolutionResolver arr;
+        if (!lightusd::SetupUSDZAssetResolution(arr, &usdz_asset)) {
             ss.str("");
             ss << "InternReadFile(): SetupUSDZAssetResolution: ERROR: load failed! ret: " << ret;
             TINYUSDZLOGE(TAG, "%s", ss.str().c_str());
@@ -215,6 +219,7 @@ void USDImporterImplTinyusdz::InternReadFile(
     // sanityCheckNodesRecursive(pScene->mRootNode);
     animations(render_scene, pScene);
     meshes(render_scene, pScene, nameWExt);
+    bones(render_scene, pScene, nameWExt);
     materials(render_scene, pScene, nameWExt);
     textures(render_scene, pScene, nameWExt);
     textureImages(render_scene, pScene, nameWExt);
@@ -223,9 +228,9 @@ void USDImporterImplTinyusdz::InternReadFile(
 
     setupBlendShapes(render_scene, pScene, nameWExt);
 }
-void USDImporterImplTinyusdz::animations(
-    const tinyusdz::tydra::RenderScene& render_scene,
-    aiScene* pScene) {
+
+void USDImporterImplTinyusdz::animations(const lightusd::tydra::RenderScene &render_scene, aiScene *pScene) {
+#if !defined(ASSIMP_BUILD_USD_BETA)
     if (render_scene.animations.empty()) {
         return;
     }
@@ -265,7 +270,7 @@ void USDImporterImplTinyusdz::animations(
 
             for (const auto &[channelType, animChannel] : animationChannelMap) {
                 switch (channelType) {
-                case tinyusdz::tydra::AnimationChannel::ChannelType::Rotation:
+                case AnimationChannel::ChannelType::Rotation:
                     if (animChannel.rotations.static_value.has_value()) {
                         rotationKeys.emplace_back(0, tinyUsdzQuatToAiQuat(animChannel.rotations.static_value.value()));
                     }
@@ -277,7 +282,7 @@ void USDImporterImplTinyusdz::animations(
                         rotationKeys.emplace_back(rotationAnimSampler.t, tinyUsdzQuatToAiQuat(rotationAnimSampler.value));
                     }
                     break;
-                case tinyusdz::tydra::AnimationChannel::ChannelType::Scale:
+                case AnimationChannel::ChannelType::Scale:
                     if (animChannel.scales.static_value.has_value()) {
                         scalingKeys.emplace_back(0, tinyUsdzScaleOrPosToAssimp(animChannel.scales.static_value.value()));
                     }
@@ -288,7 +293,7 @@ void USDImporterImplTinyusdz::animations(
                         scalingKeys.emplace_back(scaleAnimSampler.t, tinyUsdzScaleOrPosToAssimp(scaleAnimSampler.value));
                     }
                     break;
-                case tinyusdz::tydra::AnimationChannel::ChannelType::Transform:
+                case AnimationChannel::ChannelType::Transform:
                     if (animChannel.transforms.static_value.has_value()) {
                         aiVector3D position;
                         aiVector3D scale;
@@ -314,7 +319,7 @@ void USDImporterImplTinyusdz::animations(
                         rotationKeys.emplace_back(transformAnimSampler.t, rotation);
                     }
                     break;
-                case tinyusdz::tydra::AnimationChannel::ChannelType::Translation:
+                case AnimationChannel::ChannelType::Translation:
                     if (animChannel.translations.static_value.has_value()) {
                         positionKeys.emplace_back(0, tinyUsdzScaleOrPosToAssimp(animChannel.translations.static_value.value()));
                     }
@@ -346,13 +351,201 @@ void USDImporterImplTinyusdz::animations(
             ++channelIndex;
         }
     }
+#else // #if !defined(ASSIMP_BUILD_USD_BETA)
+    if (render_scene.animations.empty()) {
+        return;
+    }
+
+    pScene->mNumAnimations = unsigned(render_scene.animations.size());
+    pScene->mAnimations = new aiAnimation *[pScene->mNumAnimations];
+
+    for (unsigned animationIndex = 0; animationIndex < pScene->mNumAnimations; ++animationIndex) {
+
+        const auto &animation = render_scene.animations[animationIndex];
+
+        auto newAiAnimation = new aiAnimation();
+        pScene->mAnimations[animationIndex] = newAiAnimation;
+
+        newAiAnimation->mName = animation.abs_path;
+
+        if (animation.empty()) {
+            newAiAnimation->mNumChannels = 0;
+            continue;
+        }
+
+        // each channel affects a node (joint)
+        newAiAnimation->mTicksPerSecond = render_scene.meta.framesPerSecond;
+        newAiAnimation->mNumChannels = unsigned(animation.num_channels());
+
+        newAiAnimation->mChannels = new aiNodeAnim *[newAiAnimation->mNumChannels];
+        for (decltype(animation.channels.size()) channelIndex = 0; channelIndex < animation.num_channels(); ++channelIndex) {
+            animationChannel(
+                    render_scene,
+                    animation,
+                    pScene,
+                    newAiAnimation,
+                    animationIndex,
+                    channelIndex
+            );
+        }
+    }
+#endif // #if !defined(ASSIMP_BUILD_USD_BETA)
 }
 
+#if defined(ASSIMP_BUILD_USD_BETA)
+void USDImporterImplTinyusdz::animationChannel(
+        const lightusd::tydra::RenderScene &render_scene,
+        const lightusd::tydra::AnimationClip &animation,
+        aiScene *pScene,
+        aiAnimation *newAiAnimation,
+        const int animationIndex,
+        const int channelIndex) {
+    std::stringstream ss;
+    auto &animationChannel = animation.channels[channelIndex];
+    lightusd::tydra::ChannelTargetType target_type{animationChannel.target_type};
+    // TODO: support node animations
+    if (target_type == lightusd::tydra::ChannelTargetType::SceneNode) {
+        ss.str("");
+        ss << "    animations(): SceneNode: anim[" << animationIndex << "].channel[" << channelIndex << "]";
+        TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
+        return;
+    }
+
+    auto newAiNodeAnim = new aiNodeAnim();
+    newAiAnimation->mChannels[channelIndex] = newAiNodeAnim;
+    if (animationChannel.is_skeletal()) {
+        int32_t skeleton_id{animationChannel.skeleton_id};
+        int32_t joint_id{animationChannel.joint_id};
+        if (skeleton_id < render_scene.skeletons.size()) {
+            const auto& skeleton = render_scene.skeletons[skeleton_id];
+            const SkelNode &root_node{skeleton.root_node};
+            for (int skelNodeIdx = 0; skelNodeIdx < root_node.children.size(); ++skelNodeIdx) {
+                ss.str("");
+                ss << "    animations(): anim[" << animationIndex << "].ch[" << channelIndex << "]" <<
+                        ": skel[" << skeleton_id << "]: child[" << skelNodeIdx << "] has " <<
+                        root_node.children[skelNodeIdx].children.size() << " children";
+                TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
+            }
+            const int parent_joint_id = skeleton.parent_joint_indices[joint_id];
+//                // channel.joint_id is your flat index into the target skeleton's structures
+            if (joint_id < skeleton.num_joints()) {
+                ss.str("");
+                ss << "    animations(): anim[" << animationIndex << "].ch[" << channelIndex << "]" <<
+                   ": skel[" << skeleton_id << "].jt[" << joint_id <<
+                   "].par[" << parent_joint_id << "]";
+                if (joint_id < root_node.children.size()) {
+                    // TODO: this is incorrect, insufficient nodes to retrieve joint names
+                    const std::string &jointName = root_node.children[joint_id].joint_name;
+                    newAiNodeAnim->mNodeName = jointName;
+                    ss << " (\"" << jointName << "\") of " << skeleton.num_joints();
+                    TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
+                } else {
+                    ss << "    WARNING: joint_id > root_node.children.size() (" <<
+                            root_node.children.size() << ")";
+                    TINYUSDZLOGW(TAG, "%s", ss.str().c_str());
+                }
+            }
+//
+//                // You can also look up flat transforms matching this joint index here:
+//                // auto rest_transform = skeleton.rest_transforms[channel.joint_id];
+        }
+    } // if (animationChannel.is_skeletal())
+
+    newAiAnimation->mDuration = 0;
+
+    std::vector<aiVectorKey> positionKeys;
+    std::vector<aiQuatKey> rotationKeys;
+    std::vector<aiVectorKey> scalingKeys;
+
+    const KeyframeSampler &sampler{animation.samplers[animationChannel.sampler]};
+    switch (animationChannel.path) {
+        case AnimationPath::Rotation: {
+            ss.str("");
+            ss << "    animations(): Rotation: anim[" << animationIndex << "].channel[" << channelIndex << "]: " <<
+                    sampler.num_keyframes() << " times, " << sampler.values.size() << " values, ";
+            TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
+            // idx_t: time index; iq: quaternion values index
+            for (int idx_t = 0, iq = 0; idx_t < sampler.num_keyframes(); ++idx_t, iq += 4) {
+                if (sampler.times[idx_t] > newAiAnimation->mDuration) {
+                    newAiAnimation->mDuration = sampler.times[idx_t];
+                }
+                std::array<float, 4> quat{sampler.values[iq], sampler.values[iq + 1], sampler.values[iq + 2], sampler.values[iq + 3]};
+                rotationKeys.emplace_back(
+                        sampler.times[idx_t],
+                        tinyUsdzQuatToAiQuat(quat)
+                );
+            }
+            break;
+        }
+        case AnimationPath::Scale: {
+            ss.str("");
+            ss << "    animations(): Scale: anim[" << animationIndex << "].channel[" << channelIndex << "]: " <<
+                    sampler.num_keyframes() << " times, " << sampler.values.size() << " values, ";
+            TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
+            // idx_t: time index; ixyz: scale (xyz) values index
+            for (int idx_t = 0, ixyz = 0; idx_t < sampler.num_keyframes(); ++idx_t, ixyz += 3) {
+                if (sampler.times[idx_t] > newAiAnimation->mDuration) {
+                    newAiAnimation->mDuration = sampler.times[idx_t];
+                }
+                std::array<float, 3> xyz{sampler.values[ixyz], sampler.values[ixyz + 1], sampler.values[ixyz + 2]};
+                scalingKeys.emplace_back(
+                        sampler.times[idx_t],
+                        tinyUsdzScaleOrPosToAssimp(xyz)
+                );
+            }
+            break;
+        }
+        case AnimationPath::Translation: {
+            ss.str("");
+            ss << "    animations(): Translation: anim[" << animationIndex << "].channel[" << channelIndex << "]: " <<
+                    sampler.num_keyframes() << " times, " << sampler.values.size() << " values, ";
+            TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
+            // idx_t: time index; ixyz: translation (xyz) values index
+            for (int idx_t = 0, ixyz = 0; idx_t < sampler.num_keyframes(); ++idx_t, ixyz += 3) {
+                if (sampler.times[idx_t] > newAiAnimation->mDuration) {
+                    newAiAnimation->mDuration = sampler.times[idx_t];
+                }
+                std::array<float, 3> xyz{sampler.values[ixyz], sampler.values[ixyz + 1], sampler.values[ixyz + 2]};
+                positionKeys.emplace_back(
+                        sampler.times[idx_t],
+                        tinyUsdzScaleOrPosToAssimp(xyz)
+                );
+            }
+            break;
+        }
+        case AnimationPath::Weights: {
+                ss.str("");
+                ss << "    animations(): Weights: anim[" << animationIndex << "].channel[" << channelIndex << "]";
+                TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
+            break;
+        }
+        case AnimationPath::CustomProperty: {
+                ss.str("");
+                ss << "    animations(): CustomProperty: anim[" << animationIndex << "].channel[" << channelIndex << "]";
+                TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
+            break;
+        }
+    }
+
+    newAiNodeAnim->mNumPositionKeys = unsigned(positionKeys.size());
+    newAiNodeAnim->mPositionKeys = new aiVectorKey[newAiNodeAnim->mNumPositionKeys];
+    std::move(positionKeys.begin(), positionKeys.end(), newAiNodeAnim->mPositionKeys);
+
+    newAiNodeAnim->mNumRotationKeys = unsigned(rotationKeys.size());
+    newAiNodeAnim->mRotationKeys = new aiQuatKey[newAiNodeAnim->mNumRotationKeys];
+    std::move(rotationKeys.begin(), rotationKeys.end(), newAiNodeAnim->mRotationKeys);
+
+    newAiNodeAnim->mNumScalingKeys = unsigned(scalingKeys.size());
+    newAiNodeAnim->mScalingKeys = new aiVectorKey[newAiNodeAnim->mNumScalingKeys];
+    std::move(scalingKeys.begin(), scalingKeys.end(), newAiNodeAnim->mScalingKeys);
+}
+#endif //#if defined(ASSIMP_BUILD_USD_BETA)
+
 void USDImporterImplTinyusdz::meshes(
-        const tinyusdz::tydra::RenderScene &render_scene,
+        const lightusd::tydra::RenderScene &render_scene,
         aiScene *pScene,
         const std::string &nameWExt) {
-    stringstream ss;
+    std::stringstream ss;
     pScene->mNumMeshes = static_cast<unsigned int>(render_scene.meshes.size());
     pScene->mMeshes = new aiMesh *[pScene->mNumMeshes]();
     ss.str("");
@@ -364,16 +557,36 @@ void USDImporterImplTinyusdz::meshes(
         pScene->mMeshes[meshIdx] = new aiMesh();
         pScene->mMeshes[meshIdx]->mName.Set(render_scene.meshes[meshIdx].prim_name);
         ss.str("");
-        ss << "   mesh[" << meshIdx << "]: " <<
-                render_scene.meshes[meshIdx].joint_and_weights.jointIndices.size() << " jointIndices, " <<
-                render_scene.meshes[meshIdx].joint_and_weights.jointWeights.size() << " jointWeights, elementSize: " <<
-                render_scene.meshes[meshIdx].joint_and_weights.elementSize;
+        ss << "    mesh[" << meshIdx << "]:";
+        TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
+        ss.str("");
+        ss << "        joints: " << render_scene.meshes[meshIdx].joint_and_weights.jointIndices.size() << " jointIndices, " << render_scene.meshes[meshIdx].joint_and_weights.jointWeights.size() << " jointWeights, elementSize: " << render_scene.meshes[meshIdx].joint_and_weights.elementSize;
         TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
         ss.str("");
         ss << "        skel_id: " << render_scene.meshes[meshIdx].skel_id;
         TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
         if (render_scene.meshes[meshIdx].material_id > -1) {
             pScene->mMeshes[meshIdx]->mMaterialIndex = render_scene.meshes[meshIdx].material_id;
+        } else {
+            if (render_scene.meshes[meshIdx].material_subsetMap.size() > 0) {
+                for (const auto &subset : render_scene.meshes[meshIdx].material_subsetMap) {
+                    if (subset.second.material_id > -1) {
+                        pScene->mMeshes[meshIdx]->mMaterialIndex = subset.second.material_id;
+                        ss.str("");
+                        ss << "        meshes(): mesh[" << meshIdx << "] material_id now " << subset.second.material_id;
+                        TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
+                        break;
+                    } else {
+                        ss.str("");
+                        ss << "        meshes(): mesh[" << meshIdx << "]: NOTICE: skipping invalid material_id " << subset.second.material_id << "...";
+                        TINYUSDZLOGW(TAG, "%s", ss.str().c_str());
+                    }
+                }
+            } else {
+                ss.str("");
+                ss << "        meshes(): NOTICE: mesh[" << meshIdx << "] material_id " << render_scene.meshes[meshIdx].material_id << "!!!";
+                TINYUSDZLOGE(TAG, "%s", ss.str().c_str());
+            }
         }
         verticesForMesh(render_scene, pScene, meshIdx, nameWExt);
         facesForMesh(render_scene, pScene, meshIdx, nameWExt);
@@ -386,20 +599,94 @@ void USDImporterImplTinyusdz::meshes(
     }
 }
 
-void USDImporterImplTinyusdz::verticesForMesh(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        aiScene *pScene,
-        size_t meshIdx,
-        const std::string &nameWExt) {
-    UNUSED(nameWExt);
+void USDImporterImplTinyusdz::verticesForMesh(const lightusd::tydra::RenderScene &render_scene,
+        aiScene *pScene, size_t meshIdx, const std::string &) {
     const auto numVertices = static_cast<unsigned int>(render_scene.meshes[meshIdx].points.size());
     pScene->mMeshes[meshIdx]->mNumVertices = numVertices;
     pScene->mMeshes[meshIdx]->mVertices = new aiVector3D[pScene->mMeshes[meshIdx]->mNumVertices];
 
+    for (size_t j = 0; j < pScene->mMeshes[meshIdx]->mNumVertices; ++j) {
+        pScene->mMeshes[meshIdx]->mVertices[j].x = render_scene.meshes[meshIdx].points[j][0];
+        pScene->mMeshes[meshIdx]->mVertices[j].y = render_scene.meshes[meshIdx].points[j][1];
+        pScene->mMeshes[meshIdx]->mVertices[j].z = render_scene.meshes[meshIdx].points[j][2];
+    }
+}
+
+void USDImporterImplTinyusdz::facesForMesh(const RenderScene &render_scene, aiScene *pScene,
+        size_t meshIdx, const std::string &) {
+    pScene->mMeshes[meshIdx]->mNumFaces = static_cast<unsigned int>(render_scene.meshes[meshIdx].faceVertexCounts().size());
+    pScene->mMeshes[meshIdx]->mFaces = new aiFace[pScene->mMeshes[meshIdx]->mNumFaces]();
+    size_t faceVertIdxOffset = 0;
+    for (size_t faceIdx = 0; faceIdx < pScene->mMeshes[meshIdx]->mNumFaces; ++faceIdx) {
+        pScene->mMeshes[meshIdx]->mFaces[faceIdx].mNumIndices = render_scene.meshes[meshIdx].faceVertexCounts()[faceIdx];
+        pScene->mMeshes[meshIdx]->mFaces[faceIdx].mIndices = new unsigned int[pScene->mMeshes[meshIdx]->mFaces[faceIdx].mNumIndices];
+        for (size_t j = 0; j < pScene->mMeshes[meshIdx]->mFaces[faceIdx].mNumIndices; ++j) {
+            pScene->mMeshes[meshIdx]->mFaces[faceIdx].mIndices[j] =
+                    render_scene.meshes[meshIdx].faceVertexIndices()[j + faceVertIdxOffset];
+        }
+        faceVertIdxOffset += pScene->mMeshes[meshIdx]->mFaces[faceIdx].mNumIndices;
+    }
+}
+
+void USDImporterImplTinyusdz::normalsForMesh(const RenderScene &render_scene, aiScene *pScene,
+        size_t meshIdx, const std::string &) {
+    pScene->mMeshes[meshIdx]->mNormals = new aiVector3D[pScene->mMeshes[meshIdx]->mNumVertices];
+    const float *floatPtr = reinterpret_cast<const float *>(render_scene.meshes[meshIdx].normals.get_data().data());
+    for (size_t vertIdx = 0, fpj = 0; vertIdx < pScene->mMeshes[meshIdx]->mNumVertices; ++vertIdx, fpj += 3) {
+        pScene->mMeshes[meshIdx]->mNormals[vertIdx].x = floatPtr[fpj];
+        pScene->mMeshes[meshIdx]->mNormals[vertIdx].y = floatPtr[fpj + 1];
+        pScene->mMeshes[meshIdx]->mNormals[vertIdx].z = floatPtr[fpj + 2];
+    }
+}
+
+void USDImporterImplTinyusdz::materialsForMesh(const RenderScene&, aiScene*,
+        size_t, const std::string&) {
+    // todo
+}
+
+void USDImporterImplTinyusdz::uvsForMesh(
+        const lightusd::tydra::RenderScene &render_scene,
+        aiScene *pScene,
+        size_t meshIdx,
+        const std::string&) {
+    const size_t uvSlotsCount = render_scene.meshes[meshIdx].texcoords.size();
+    if (uvSlotsCount < 1) {
+        return;
+    }
+    pScene->mMeshes[meshIdx]->mTextureCoords[0] = new aiVector3D[pScene->mMeshes[meshIdx]->mNumVertices];
+    pScene->mMeshes[meshIdx]->mNumUVComponents[0] = 2; // U and V stored in "x", "y" of aiVector3D.
+    for (unsigned int uvSlotIdx = 0; uvSlotIdx < uvSlotsCount; ++uvSlotIdx) {
+        const auto uvsForSlot = render_scene.meshes[meshIdx].texcoords.at(uvSlotIdx);
+        if (uvsForSlot.get_data().size() == 0) {
+            continue;
+        }
+        const float *floatPtr = reinterpret_cast<const float *>(uvsForSlot.get_data().data());
+        for (size_t vertIdx = 0, fpj = 0; vertIdx < pScene->mMeshes[meshIdx]->mNumVertices; ++vertIdx, fpj += 2) {
+            pScene->mMeshes[meshIdx]->mTextureCoords[uvSlotIdx][vertIdx].x = floatPtr[fpj];
+            pScene->mMeshes[meshIdx]->mTextureCoords[uvSlotIdx][vertIdx].y = floatPtr[fpj + 1];
+        }
+    }
+}
+
+void USDImporterImplTinyusdz::bones(
+        const lightusd::tydra::RenderScene &render_scene,
+        aiScene *pScene,
+        const std::string &nameWExt) {
+    for (size_t meshIdx = 0; meshIdx < render_scene.meshes.size(); ++meshIdx) {
+        bonesForMesh(render_scene, pScene, meshIdx, nameWExt);
+    }
+}
+
+void USDImporterImplTinyusdz::bonesForMesh(
+        const lightusd::tydra::RenderScene &render_scene,
+        aiScene *pScene,
+        size_t meshIdx,
+        const std::string &nameWExt) {
+    const auto numVertices = static_cast<unsigned int>(render_scene.meshes[meshIdx].points.size());
     // Check if this is a skinned mesh
     if (int skeleton_id = render_scene.meshes[meshIdx].skel_id; skeleton_id > -1) {
         // Recursively iterate to collect all the joints in the hierarchy into a flattened array
-        std::vector<const tinyusdz::tydra::SkelNode *> skeletonNodes;
+        std::vector<const lightusd::tydra::SkelNode *> skeletonNodes;
         skeletonNodes.push_back(&render_scene.skeletons[skeleton_id].root_node);
         for (int i = 0; i < skeletonNodes.size(); ++i) {
             for (const auto &child : skeletonNodes[i]->children) {
@@ -413,7 +700,7 @@ void USDImporterImplTinyusdz::verticesForMesh(
         pScene->mMeshes[meshIdx]->mBones = new aiBone *[numBones];
 
         for (unsigned int i = 0; i < numBones; ++i) {
-            const tinyusdz::tydra::SkelNode *skeletonNode = skeletonNodes[i];
+            const lightusd::tydra::SkelNode *skeletonNode = skeletonNodes[i];
             const int boneIndex = skeletonNode->joint_id;
 
             // Sorted so that Assimp bone ids align with USD joint id
@@ -438,6 +725,9 @@ void USDImporterImplTinyusdz::verticesForMesh(
 
                 if (jointWeight > 0) {
                     const int jointIndex = jointIndices[index];
+                    if (jointIndex < 0 || static_cast<unsigned int>(jointIndex) >= numBones) {
+                        continue;
+                    }
                     aiBonesVertexWeights[jointIndex].emplace_back(vertexIndex, jointWeight);
                 }
             }
@@ -450,95 +740,11 @@ void USDImporterImplTinyusdz::verticesForMesh(
 
             std::swap_ranges(aiBonesVertexWeights[boneIndex].begin(), aiBonesVertexWeights[boneIndex].end(), pScene->mMeshes[meshIdx]->mBones[boneIndex]->mWeights);
         }
-    }  // Skinned mesh end
-
-    for (size_t j = 0; j < pScene->mMeshes[meshIdx]->mNumVertices; ++j) {
-        pScene->mMeshes[meshIdx]->mVertices[j].x = render_scene.meshes[meshIdx].points[j][0];
-        pScene->mMeshes[meshIdx]->mVertices[j].y = render_scene.meshes[meshIdx].points[j][1];
-        pScene->mMeshes[meshIdx]->mVertices[j].z = render_scene.meshes[meshIdx].points[j][2];
-    }
+    } // Skinned mesh end
 }
 
-void USDImporterImplTinyusdz::facesForMesh(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        aiScene *pScene,
-        size_t meshIdx,
-        const std::string &nameWExt) {
-    UNUSED(nameWExt);
-    pScene->mMeshes[meshIdx]->mNumFaces = static_cast<unsigned int>(render_scene.meshes[meshIdx].faceVertexCounts().size());
-    pScene->mMeshes[meshIdx]->mFaces = new aiFace[pScene->mMeshes[meshIdx]->mNumFaces]();
-    size_t faceVertIdxOffset = 0;
-    for (size_t faceIdx = 0; faceIdx < pScene->mMeshes[meshIdx]->mNumFaces; ++faceIdx) {
-        pScene->mMeshes[meshIdx]->mFaces[faceIdx].mNumIndices = render_scene.meshes[meshIdx].faceVertexCounts()[faceIdx];
-        pScene->mMeshes[meshIdx]->mFaces[faceIdx].mIndices = new unsigned int[pScene->mMeshes[meshIdx]->mFaces[faceIdx].mNumIndices];
-        for (size_t j = 0; j < pScene->mMeshes[meshIdx]->mFaces[faceIdx].mNumIndices; ++j) {
-            pScene->mMeshes[meshIdx]->mFaces[faceIdx].mIndices[j] =
-                    render_scene.meshes[meshIdx].faceVertexIndices()[j + faceVertIdxOffset];
-        }
-        faceVertIdxOffset += pScene->mMeshes[meshIdx]->mFaces[faceIdx].mNumIndices;
-    }
-}
-
-void USDImporterImplTinyusdz::normalsForMesh(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        aiScene *pScene,
-        size_t meshIdx,
-        const std::string &nameWExt) {
-    UNUSED(nameWExt);
-    pScene->mMeshes[meshIdx]->mNormals = new aiVector3D[pScene->mMeshes[meshIdx]->mNumVertices];
-    const float *floatPtr = reinterpret_cast<const float *>(render_scene.meshes[meshIdx].normals.get_data().data());
-    for (size_t vertIdx = 0, fpj = 0; vertIdx < pScene->mMeshes[meshIdx]->mNumVertices; ++vertIdx, fpj += 3) {
-        pScene->mMeshes[meshIdx]->mNormals[vertIdx].x = floatPtr[fpj];
-        pScene->mMeshes[meshIdx]->mNormals[vertIdx].y = floatPtr[fpj + 1];
-        pScene->mMeshes[meshIdx]->mNormals[vertIdx].z = floatPtr[fpj + 2];
-    }
-}
-
-void USDImporterImplTinyusdz::materialsForMesh(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        aiScene *pScene,
-        size_t meshIdx,
-        const std::string &nameWExt) {
-    UNUSED(render_scene); UNUSED(pScene); UNUSED(meshIdx); UNUSED(nameWExt);
-}
-
-void USDImporterImplTinyusdz::uvsForMesh(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        aiScene *pScene,
-        size_t meshIdx,
-        const std::string &nameWExt) {
-    UNUSED(nameWExt);
-    const size_t uvSlotsCount = render_scene.meshes[meshIdx].texcoords.size();
-    if (uvSlotsCount < 1) {
-        return;
-    }
-    pScene->mMeshes[meshIdx]->mTextureCoords[0] = new aiVector3D[pScene->mMeshes[meshIdx]->mNumVertices];
-    pScene->mMeshes[meshIdx]->mNumUVComponents[0] = 2; // U and V stored in "x", "y" of aiVector3D.
-    for (unsigned int uvSlotIdx = 0; uvSlotIdx < uvSlotsCount; ++uvSlotIdx) {
-        const auto uvsForSlot = render_scene.meshes[meshIdx].texcoords.at(uvSlotIdx);
-        if (uvsForSlot.get_data().size() == 0) {
-            continue;
-        }
-        const float *floatPtr = reinterpret_cast<const float *>(uvsForSlot.get_data().data());
-        for (size_t vertIdx = 0, fpj = 0; vertIdx < pScene->mMeshes[meshIdx]->mNumVertices; ++vertIdx, fpj += 2) {
-            pScene->mMeshes[meshIdx]->mTextureCoords[uvSlotIdx][vertIdx].x = floatPtr[fpj];
-            pScene->mMeshes[meshIdx]->mTextureCoords[uvSlotIdx][vertIdx].y = floatPtr[fpj + 1];
-        }
-    }
-}
-
-static aiColor3D *ownedColorPtrFor(const std::array<float, 3> &color) {
-    aiColor3D *colorPtr = new aiColor3D();
-    colorPtr->r = color[0];
-    colorPtr->g = color[1];
-    colorPtr->b = color[2];
-    return colorPtr;
-}
-
-static std::string nameForTextureWithId(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        const int targetId) {
-    stringstream ss;
+static std::string nameForTextureWithId(const RenderScene &render_scene, const int targetId) {
+    std::stringstream ss;
     std::string texName;
     for (const auto &image : render_scene.images) {
         if (image.buffer_id == targetId) {
@@ -556,30 +762,28 @@ static std::string nameForTextureWithId(
 }
 
 static void assignTexture(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        const tinyusdz::tydra::RenderMaterial &material,
+        const RenderScene &render_scene,
+        const RenderMaterial &,
         aiMaterial *mat,
         const int textureId,
         const int aiTextureType) {
-    UNUSED(material);
     std::string name = nameForTextureWithId(render_scene, textureId);
-    aiString *texName = new aiString();
-    texName->Set(name);
-    stringstream ss;
+    aiString texName;
+    texName.Set(name);
+    std::stringstream ss;
     ss.str("");
     ss << "assignTexture(): name: " << name;
     TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
     // TODO: verify hard-coded '0' index is correct
-    mat->AddProperty(texName, _AI_MATKEY_TEXTURE_BASE, aiTextureType, 0);
+    mat->AddProperty(&texName, _AI_MATKEY_TEXTURE_BASE, aiTextureType, 0);
 }
 
 void USDImporterImplTinyusdz::materials(
-        const tinyusdz::tydra::RenderScene &render_scene,
+        const lightusd::tydra::RenderScene &render_scene,
         aiScene *pScene,
         const std::string &nameWExt) {
-    const size_t numMaterials{render_scene.materials.size()};
-    (void) numMaterials; // Ignore unused variable when -Werror enabled
-    stringstream ss;
+    const size_t numMaterials{ render_scene.materials.size() };
+    std::stringstream ss;
     ss.str("");
     ss << "materials(): model" << nameWExt << ", numMaterials: " << numMaterials;
     TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
@@ -587,6 +791,7 @@ void USDImporterImplTinyusdz::materials(
     if (render_scene.materials.empty()) {
         return;
     }
+
     pScene->mMaterials = new aiMaterial *[render_scene.materials.size()];
     for (const auto &material : render_scene.materials) {
         ss.str("");
@@ -594,18 +799,82 @@ void USDImporterImplTinyusdz::materials(
         TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
         aiMaterial *mat = new aiMaterial;
 
-        aiString *materialName = new aiString();
-        materialName->Set(material.name);
-        mat->AddProperty(materialName, AI_MATKEY_NAME);
+        aiString materialName;
+        materialName.Set(material.name);
+        mat->AddProperty(&materialName, AI_MATKEY_NAME);
 
+#if defined(ASSIMP_BUILD_USD_BETA)
+        if (material.surfaceShader.has_value()) {
+            mat->AddProperty(
+                    reinterpret_cast<const aiColor3D *>(material.surfaceShader->diffuseColor.value.data()),
+                    1, AI_MATKEY_COLOR_DIFFUSE);
+            mat->AddProperty(
+                    reinterpret_cast<const aiColor3D *>(material.surfaceShader->specularColor.value.data()),
+                    1, AI_MATKEY_COLOR_SPECULAR);
+            mat->AddProperty(
+                    reinterpret_cast<const aiColor3D *>(material.surfaceShader->emissiveColor.value.data()),
+                    1, AI_MATKEY_COLOR_EMISSIVE);
+
+            ss.str("");
+            if (material.surfaceShader->diffuseColor.is_texture()) {
+                assignTexture(render_scene, material, mat, material.surfaceShader->diffuseColor.texture_id, aiTextureType_DIFFUSE);
+                ss << "    material[" << pScene->mNumMaterials << "]: diff tex id " << material.surfaceShader->diffuseColor.texture_id << "\n";
+            }
+            if (material.surfaceShader->specularColor.is_texture()) {
+                assignTexture(render_scene, material, mat, material.surfaceShader->specularColor.texture_id, aiTextureType_SPECULAR);
+                ss << "    material[" << pScene->mNumMaterials << "]: spec tex id " << material.surfaceShader->specularColor.texture_id << "\n";
+            }
+            if (material.surfaceShader->normal.is_texture()) {
+                assignTexture(render_scene, material, mat, material.surfaceShader->normal.texture_id, aiTextureType_NORMALS);
+                ss << "    material[" << pScene->mNumMaterials << "]: normal tex id " << material.surfaceShader->normal.texture_id << "\n";
+            }
+            if (material.surfaceShader->emissiveColor.is_texture()) {
+                assignTexture(render_scene, material, mat, material.surfaceShader->emissiveColor.texture_id, aiTextureType_EMISSIVE);
+                ss << "    material[" << pScene->mNumMaterials << "]: emissive tex id " << material.surfaceShader->emissiveColor.texture_id << "\n";
+            }
+            if (material.surfaceShader->occlusion.is_texture()) {
+                assignTexture(render_scene, material, mat, material.surfaceShader->occlusion.texture_id, aiTextureType_LIGHTMAP);
+                ss << "    material[" << pScene->mNumMaterials << "]: lightmap (occlusion) tex id " << material.surfaceShader->occlusion.texture_id << "\n";
+            }
+            if (material.surfaceShader->metallic.is_texture()) {
+                assignTexture(render_scene, material, mat, material.surfaceShader->metallic.texture_id, aiTextureType_METALNESS);
+                ss << "    material[" << pScene->mNumMaterials << "]: metallic tex id " << material.surfaceShader->metallic.texture_id << "\n";
+            }
+            if (material.surfaceShader->roughness.is_texture()) {
+                assignTexture(render_scene, material, mat, material.surfaceShader->roughness.texture_id, aiTextureType_DIFFUSE_ROUGHNESS);
+                ss << "    material[" << pScene->mNumMaterials << "]: roughness tex id " << material.surfaceShader->roughness.texture_id << "\n";
+            }
+            if (material.surfaceShader->clearcoat.is_texture()) {
+                assignTexture(render_scene, material, mat, material.surfaceShader->clearcoat.texture_id, aiTextureType_CLEARCOAT);
+                ss << "    material[" << pScene->mNumMaterials << "]: clearcoat tex id " << material.surfaceShader->clearcoat.texture_id << "\n";
+            }
+            if (material.surfaceShader->opacity.is_texture()) {
+                assignTexture(render_scene, material, mat, material.surfaceShader->opacity.texture_id, aiTextureType_OPACITY);
+                ss << "    material[" << pScene->mNumMaterials << "]: opacity tex id " << material.surfaceShader->opacity.texture_id << "\n";
+            }
+            if (material.surfaceShader->displacement.is_texture()) {
+                assignTexture(render_scene, material, mat, material.surfaceShader->displacement.texture_id, aiTextureType_DISPLACEMENT);
+                ss << "    material[" << pScene->mNumMaterials << "]: displacement tex id " << material.surfaceShader->displacement.texture_id << "\n";
+            }
+            if (material.surfaceShader->clearcoatRoughness.is_texture()) {
+                ss << "    material[" << pScene->mNumMaterials << "]: clearcoatRoughness tex id " << material.surfaceShader->clearcoatRoughness.texture_id << "\n";
+            }
+            if (material.surfaceShader->opacityThreshold.is_texture()) {
+                ss << "    material[" << pScene->mNumMaterials << "]: opacityThreshold tex id " << material.surfaceShader->opacityThreshold.texture_id << "\n";
+            }
+            if (material.surfaceShader->ior.is_texture()) {
+                ss << "    material[" << pScene->mNumMaterials << "]: ior tex id " << material.surfaceShader->ior.texture_id << "\n";
+            }
+        } // if (material.surfaceShader.has_value())
+#else
         mat->AddProperty(
-                ownedColorPtrFor(material.surfaceShader.diffuseColor.value),
+                reinterpret_cast<const aiColor3D *>(material.surfaceShader.diffuseColor.value.data()),
                 1, AI_MATKEY_COLOR_DIFFUSE);
         mat->AddProperty(
-                ownedColorPtrFor(material.surfaceShader.specularColor.value),
+                reinterpret_cast<const aiColor3D *>(material.surfaceShader.specularColor.value.data()),
                 1, AI_MATKEY_COLOR_SPECULAR);
         mat->AddProperty(
-                ownedColorPtrFor(material.surfaceShader.emissiveColor.value),
+                reinterpret_cast<const aiColor3D *>(material.surfaceShader.emissiveColor.value.data()),
                 1, AI_MATKEY_COLOR_EMISSIVE);
 
         ss.str("");
@@ -658,6 +927,7 @@ void USDImporterImplTinyusdz::materials(
         if (material.surfaceShader.ior.is_texture()) {
             ss << "    material[" << pScene->mNumMaterials << "]: ior tex id " << material.surfaceShader.ior.texture_id << "\n";
         }
+#endif //#if defined(ASSIMP_BUILD_USD_BETA)
         if (!ss.str().empty()) {
             TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
         }
@@ -668,23 +938,19 @@ void USDImporterImplTinyusdz::materials(
 }
 
 void USDImporterImplTinyusdz::textures(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        aiScene *pScene,
+        const lightusd::tydra::RenderScene &render_scene,
+        aiScene*,
         const std::string &nameWExt) {
-    UNUSED(pScene);
-    const size_t numTextures{render_scene.textures.size()};
-    UNUSED(numTextures); // Ignore unused variable when -Werror enabled
-    stringstream ss;
+    const size_t numTextures{ render_scene.textures.size() };
+    std::stringstream ss;
     ss.str("");
     ss << "textures(): model" << nameWExt << ", numTextures: " << numTextures;
     TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
-    size_t i{0};
-    UNUSED(i);
+    size_t i{ 0 };
+    
     for (const auto &texture : render_scene.textures) {
-        UNUSED(texture);
         ss.str("");
-        ss << "    texture[" << i << "]: id: " << texture.texture_image_id << ", disp name: |" << texture.display_name << "|, varname_uv: " <<
-                texture.varname_uv << ", prim_name: |" << texture.prim_name << "|, abs_path: |" << texture.abs_path << "|";
+        ss << "    texture[" << i << "]: id: " << texture.texture_image_id << ", disp name: |" << texture.display_name << "|, varname_uv: " << texture.varname_uv << ", prim_name: |" << texture.prim_name << "|, abs_path: |" << texture.abs_path << "|";
         TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
         ++i;
     }
@@ -698,15 +964,12 @@ void USDImporterImplTinyusdz::textures(
  * @param nameWExt      filename w/ext (use to extract file type hint)
  * @return              aiTexture ptr
  */
-static aiTexture *ownedEmbeddedTextureFor(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        const tinyusdz::tydra::TextureImage &image,
-        const std::string &nameWExt) {
-    UNUSED(nameWExt);
-    stringstream ss;
+static aiTexture *ownedEmbeddedTextureFor(const RenderScene &render_scene, const TextureImage &image,
+        const std::string&) {
+    std::stringstream ss;
     aiTexture *tex = new aiTexture();
     size_t pos = image.asset_identifier.find_last_of('/');
-    string embTexName{image.asset_identifier.substr(pos + 1)};
+    std::string embTexName{ image.asset_identifier.substr(pos + 1) };
     tex->mFilename.Set(image.asset_identifier.c_str());
     tex->mHeight = image.height;
 
@@ -714,20 +977,21 @@ static aiTexture *ownedEmbeddedTextureFor(
     if (tex->mHeight == 0) {
         pos = embTexName.find_last_of('.');
         strncpy(tex->achFormatHint, embTexName.substr(pos + 1).c_str(), 3);
-        const size_t imageBytesCount{render_scene.buffers[image.buffer_id].data.size()};
-        tex->pcData = (aiTexel *) new char[imageBytesCount];
+        tex->achFormatHint[3] = '\0';  // Ensure null termination
+        const size_t imageBytesCount{ render_scene.buffers[image.buffer_id].data.size() };
+        tex->pcData = (aiTexel *)new char[imageBytesCount];
         memcpy(tex->pcData, &render_scene.buffers[image.buffer_id].data[0], imageBytesCount);
     } else {
-        string formatHint{"rgba8888"};
-        strncpy(tex->achFormatHint, formatHint.c_str(), 8);
-        const size_t imageTexelsCount{tex->mWidth * tex->mHeight};
-        tex->pcData = (aiTexel *) new char[imageTexelsCount * image.channels];
+        std::string formatHint{ "rgba8888" };
+        ai_snprintf(tex->achFormatHint, HINTMAXTEXTURELEN, "%s", formatHint.c_str());
+        const size_t imageTexelsCount{ tex->mWidth * tex->mHeight };
+        tex->pcData = (aiTexel *)new char[imageTexelsCount * image.channels];
         const float *floatPtr = reinterpret_cast<const float *>(&render_scene.buffers[image.buffer_id].data[0]);
         ss.str("");
         ss << "ownedEmbeddedTextureFor(): manual fill...";
         TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
         for (size_t i = 0, fpi = 0; i < imageTexelsCount; ++i, fpi += 4) {
-            tex->pcData[i].b = static_cast<uint8_t>(floatPtr[fpi]     * 255);
+            tex->pcData[i].b = static_cast<uint8_t>(floatPtr[fpi] * 255);
             tex->pcData[i].g = static_cast<uint8_t>(floatPtr[fpi + 1] * 255);
             tex->pcData[i].r = static_cast<uint8_t>(floatPtr[fpi + 2] * 255);
             tex->pcData[i].a = static_cast<uint8_t>(floatPtr[fpi + 3] * 255);
@@ -739,13 +1003,9 @@ static aiTexture *ownedEmbeddedTextureFor(
     return tex;
 }
 
-void USDImporterImplTinyusdz::textureImages(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        aiScene *pScene,
-        const std::string &nameWExt) {
-    stringstream ss;
-    const size_t numTextureImages{render_scene.images.size()};
-    UNUSED(numTextureImages); // Ignore unused variable when -Werror enabled
+void USDImporterImplTinyusdz::textureImages(const RenderScene &render_scene, aiScene *pScene, const std::string &nameWExt) {
+    std::stringstream ss;
+    const size_t numTextureImages{ render_scene.images.size() };
     ss.str("");
     ss << "textureImages(): model" << nameWExt << ", numTextureImages: " << numTextureImages;
     TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
@@ -753,13 +1013,15 @@ void USDImporterImplTinyusdz::textureImages(
     pScene->mNumTextures = 0;
     for (const auto &image : render_scene.images) {
         ss.str("");
-        ss << "    image[" << pScene->mNumTextures << "]: |" << image.asset_identifier << "| w: " << image.width << ", h: " << image.height <<
-           ", channels: " << image.channels << ", miplevel: " << image.miplevel << ", buffer id: " << image.buffer_id << "\n" <<
-           "    buffers.size(): " << render_scene.buffers.size() << ", data empty? " << render_scene.buffers[image.buffer_id].data.empty();
+        ss << "    image[" << pScene->mNumTextures << "]: |" << image.asset_identifier << "| w: " 
+            << image.width << ", h: " << image.height << ", channels: " << image.channels << ", miplevel: " 
+            << image.miplevel << ", buffer id: " << image.buffer_id << "\n"
+            << "    buffers.size(): " << render_scene.buffers.size() << ", data empty? " 
+            << render_scene.buffers[image.buffer_id].data.empty();
         TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
         if (image.buffer_id > -1 &&
-            image.buffer_id < static_cast<long int>(render_scene.buffers.size()) &&
-            !render_scene.buffers[image.buffer_id].data.empty()) {
+                image.buffer_id < static_cast<long int>(render_scene.buffers.size()) &&
+                !render_scene.buffers[image.buffer_id].data.empty()) {
             aiTexture *tex = ownedEmbeddedTextureFor(
                     render_scene,
                     image,
@@ -771,8 +1033,8 @@ void USDImporterImplTinyusdz::textureImages(
                 pScene->mTextures = new aiTexture *[render_scene.images.size()];
             }
             ss.str("");
-            ss << "    pScene->mTextures[" << pScene->mNumTextures << "] name: |" << tex->mFilename.C_Str() <<
-                    "|, w: " << tex->mWidth << ", h: " << tex->mHeight << ", hint: " << tex->achFormatHint;
+            ss << "    pScene->mTextures[" << pScene->mNumTextures << "] name: |" << tex->mFilename.C_Str() 
+                << "|, w: " << tex->mWidth << ", h: " << tex->mHeight << ", hint: " << tex->achFormatHint;
             TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
             pScene->mTextures[pScene->mNumTextures++] = tex;
         }
@@ -780,12 +1042,9 @@ void USDImporterImplTinyusdz::textureImages(
 }
 
 void USDImporterImplTinyusdz::buffers(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        aiScene *pScene,
-        const std::string &nameWExt) {
-    const size_t numBuffers{render_scene.buffers.size()};
-    UNUSED(pScene); UNUSED(numBuffers); // Ignore unused variable when -Werror enabled
-    stringstream ss;
+        const RenderScene &render_scene, aiScene*, const std::string &nameWExt) {
+    const size_t numBuffers{ render_scene.buffers.size() };
+    std::stringstream ss;
     ss.str("");
     ss << "buffers(): model" << nameWExt << ", numBuffers: " << numBuffers;
     TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
@@ -798,14 +1057,9 @@ void USDImporterImplTinyusdz::buffers(
     }
 }
 
-using Assimp::tinyusdzNodeTypeFor;
-using Assimp::tinyUsdzMat4ToAiMat4;
-using tinyusdz::tydra::NodeType;
-aiNode *USDImporterImplTinyusdz::nodesRecursive(
-        aiNode *pNodeParent,
-        const tinyusdz::tydra::Node &node,
-        const std::vector<tinyusdz::tydra::SkelHierarchy> &skeletons) {
-    stringstream ss;
+aiNode *USDImporterImplTinyusdz::nodesRecursive(aiNode *pNodeParent, const lightusd::tydra::Node &node,
+        const std::vector<SkelHierarchy> &skeletons) {
+    std::stringstream ss;
     aiNode *cNode = new aiNode();
     cNode->mParent = pNodeParent;
     cNode->mName.Set(node.prim_name);
@@ -818,9 +1072,9 @@ aiNode *USDImporterImplTinyusdz::nodesRecursive(
     }
 
     ss.str("");
-    ss << "nodesRecursive(): node " << cNode->mName.C_Str() <<
-            " type: |" << tinyusdzNodeTypeFor(node.nodeType) <<
-            "|, disp " << node.display_name << ", abs " << node.abs_path;
+    ss << "nodesRecursive(): node " << cNode->mName.C_Str() << " type: |" 
+        << tinyusdzNodeTypeFor(node.nodeType) 
+        << "|, disp " << node.display_name << ", abs " << node.abs_path;
     if (cNode->mParent != nullptr) {
         ss << " (parent " << cNode->mParent->mName.C_Str() << ")";
     }
@@ -834,7 +1088,7 @@ aiNode *USDImporterImplTinyusdz::nodesRecursive(
 
     // Find any tinyusdz skeletons which might begin at this node
     // Add the skeleton bones as child nodes
-    const tinyusdz::tydra::SkelNode *skelNode = nullptr;
+    const lightusd::tydra::SkelNode *skelNode = nullptr;
     for (const auto &skeleton : skeletons) {
         if (skeleton.abs_path == node.abs_path) {
             // Add this skeleton's bones as child nodes
@@ -861,15 +1115,15 @@ aiNode *USDImporterImplTinyusdz::nodesRecursive(
 
     if (skelNode != nullptr) {
         // Convert USD skeleton into an Assimp node and make it the last child
-        cNode->mChildren[cNode->mNumChildren-1] = skeletonNodesRecursive(cNode, *skelNode);
+        cNode->mChildren[cNode->mNumChildren - 1] = skeletonNodesRecursive(cNode, *skelNode);
     }
 
     return cNode;
 }
 
 aiNode *USDImporterImplTinyusdz::skeletonNodesRecursive(
-        aiNode* pNodeParent,
-        const tinyusdz::tydra::SkelNode& joint) {
+        aiNode *pNodeParent,
+        const SkelNode &joint) {
     auto *cNode = new aiNode(joint.joint_path);
     cNode->mParent = pNodeParent;
     cNode->mNumMeshes = 0; // not a mesh node
@@ -884,7 +1138,7 @@ aiNode *USDImporterImplTinyusdz::skeletonNodesRecursive(
     cNode->mChildren = new aiNode *[cNode->mNumChildren];
 
     for (unsigned i = 0; i < cNode->mNumChildren; ++i) {
-        const tinyusdz::tydra::SkelNode &childJoint = joint.children[i];
+        const SkelNode &childJoint = joint.children[i];
         cNode->mChildren[i] = skeletonNodesRecursive(cNode, childJoint);
     }
 
@@ -893,7 +1147,7 @@ aiNode *USDImporterImplTinyusdz::skeletonNodesRecursive(
 
 void USDImporterImplTinyusdz::sanityCheckNodesRecursive(
         aiNode *cNode) {
-    stringstream ss;
+    std::stringstream ss;
     ss.str("");
     ss << "sanityCheckNodesRecursive(): node " << cNode->mName.C_Str();
     if (cNode->mParent != nullptr) {
@@ -906,27 +1160,24 @@ void USDImporterImplTinyusdz::sanityCheckNodesRecursive(
     }
 }
 
-void USDImporterImplTinyusdz::setupBlendShapes(
-        const tinyusdz::tydra::RenderScene &render_scene,
-        aiScene *pScene,
+void USDImporterImplTinyusdz::setupBlendShapes(const RenderScene &render_scene, aiScene *pScene, 
         const std::string &nameWExt) {
-    stringstream ss;
+    std::stringstream ss;
     ss.str("");
     ss << "setupBlendShapes(): iterating over " << pScene->mNumMeshes << " meshes for model" << nameWExt;
     TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
     for (size_t meshIdx = 0; meshIdx < pScene->mNumMeshes; meshIdx++) {
-         blendShapesForMesh(render_scene, pScene, meshIdx, nameWExt);
+        blendShapesForMesh(render_scene, pScene, meshIdx, nameWExt);
     }
 }
 
 void USDImporterImplTinyusdz::blendShapesForMesh(
-        const tinyusdz::tydra::RenderScene &render_scene,
+        const lightusd::tydra::RenderScene &render_scene,
         aiScene *pScene,
         size_t meshIdx,
-        const std::string &nameWExt) {
-    UNUSED(nameWExt);
-    stringstream ss;
-    const unsigned int numBlendShapeTargets{static_cast<unsigned int>(render_scene.meshes[meshIdx].targets.size())};
+        const std::string &) {
+    std::stringstream ss;
+    const unsigned int numBlendShapeTargets{ static_cast<unsigned int>(render_scene.meshes[meshIdx].targets.size()) };
     UNUSED(numBlendShapeTargets); // Ignore unused variable when -Werror enabled
     ss.str("");
     ss << "    blendShapesForMesh(): mesh[" << meshIdx << "], numBlendShapeTargets: " << numBlendShapeTargets;
@@ -936,15 +1187,13 @@ void USDImporterImplTinyusdz::blendShapesForMesh(
         pScene->mMeshes[meshIdx]->mAnimMeshes = new aiAnimMesh *[pScene->mMeshes[meshIdx]->mNumAnimMeshes];
     }
     auto mapIter = render_scene.meshes[meshIdx].targets.begin();
-    size_t animMeshIdx{0};
+    size_t animMeshIdx{ 0 };
     for (; mapIter != render_scene.meshes[meshIdx].targets.end(); ++mapIter) {
-        const std::string name{mapIter->first};
-        const tinyusdz::tydra::ShapeTarget shapeTarget{mapIter->second};
+        const std::string name{ mapIter->first };
+        const lightusd::tydra::ShapeTarget shapeTarget{ mapIter->second };
         pScene->mMeshes[meshIdx]->mAnimMeshes[animMeshIdx] = aiCreateAnimMesh(pScene->mMeshes[meshIdx]);
         ss.str("");
-        ss << "        mAnimMeshes[" << animMeshIdx << "]: mNumVertices: " << pScene->mMeshes[meshIdx]->mAnimMeshes[animMeshIdx]->mNumVertices <<
-                ", target: " << shapeTarget.pointIndices.size() << " pointIndices, " << shapeTarget.pointOffsets.size() <<
-                " pointOffsets, " << shapeTarget.normalOffsets.size() << " normalOffsets";
+        ss << "        mAnimMeshes[" << animMeshIdx << "]: mNumVertices: " << pScene->mMeshes[meshIdx]->mAnimMeshes[animMeshIdx]->mNumVertices << ", target: " << shapeTarget.pointIndices.size() << " pointIndices, " << shapeTarget.pointOffsets.size() << " pointOffsets, " << shapeTarget.normalOffsets.size() << " normalOffsets";
         TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
         for (size_t iVert = 0; iVert < shapeTarget.pointOffsets.size(); ++iVert) {
             pScene->mMeshes[meshIdx]->mAnimMeshes[animMeshIdx]->mVertices[shapeTarget.pointIndices[iVert]] +=
@@ -955,12 +1204,7 @@ void USDImporterImplTinyusdz::blendShapesForMesh(
                     tinyUsdzScaleOrPosToAssimp(shapeTarget.normalOffsets[iVert]);
         }
         ss.str("");
-        ss << "        target[" << animMeshIdx << "]: name: " << name << ", prim_name: " <<
-                shapeTarget.prim_name << ", abs_path: " << shapeTarget.abs_path <<
-                ", display_name: " << shapeTarget.display_name << ", " << shapeTarget.pointIndices.size() <<
-                " pointIndices, " << shapeTarget.pointOffsets.size() << " pointOffsets, " <<
-                shapeTarget.normalOffsets.size() << " normalOffsets, " << shapeTarget.inbetweens.size() <<
-                " inbetweens";
+        ss << "        target[" << animMeshIdx << "]: name: " << name << ", prim_name: " << shapeTarget.prim_name << ", abs_path: " << shapeTarget.abs_path << ", display_name: " << shapeTarget.display_name << ", " << shapeTarget.pointIndices.size() << " pointIndices, " << shapeTarget.pointOffsets.size() << " pointOffsets, " << shapeTarget.normalOffsets.size() << " normalOffsets, " << shapeTarget.inbetweens.size() << " inbetweens";
         TINYUSDZLOGD(TAG, "%s", ss.str().c_str());
         ++animMeshIdx;
     }

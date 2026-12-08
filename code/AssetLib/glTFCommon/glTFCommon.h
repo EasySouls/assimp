@@ -2,7 +2,7 @@
 Open Asset Import Library (assimp)
 ----------------------------------------------------------------------
 
-Copyright (c) 2006-2025, assimp team
+Copyright (c) 2006-2026, assimp team
 
 All rights reserved.
 
@@ -41,8 +41,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #ifndef AI_GLFTCOMMON_H_INC
 #define AI_GLFTCOMMON_H_INC
 
-#ifndef ASSIMP_BUILD_NO_GLTF_IMPORTER
-
 #include <assimp/Exceptional.h>
 #include <assimp/DefaultLogger.hpp>
 
@@ -69,7 +67,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #   define ai_assert
 #endif
 
-#if _MSC_VER > 1500 || (defined __GNUC___)
+#if _MSC_VER > 1500 || (defined __GNUC__)
 #   define ASSIMP_GLTF_USE_UNORDERED_MULTIMAP
 #else
 #   define gltf_unordered_map map
@@ -304,9 +302,16 @@ template <unsigned int N>
 struct ReadHelper<float[N]> {
     static bool Read(Value &val, float (&out)[N]) {
         if (!val.IsArray() || val.Size() != N) return false;
+        // Check the whole array before writing any of it. An entry that is not
+        // a number used to be skipped while Read still reported success, so a
+        // Nullable<vec3> went isPresent over a value whose skipped component
+        // was never assigned. Refuse the array whole, the way a wrong size or a
+        // non-array already is refused, and leave out untouched either way.
         for (unsigned int i = 0; i < N; ++i) {
-            if (val[i].IsNumber())
-                out[i] = static_cast<float>(val[i].GetDouble());
+            if (!val[i].IsNumber()) return false;
+        }
+        for (unsigned int i = 0; i < N; ++i) {
+            out[i] = static_cast<float>(val[i].GetDouble());
         }
         return true;
     }
@@ -346,6 +351,21 @@ struct ReadHelper<int64_t> {
         return val.IsInt64() ? out = val.GetInt64(), true : false;
     }
 };
+
+#ifdef __APPLE__
+
+// On Mac size_t and uint64_t are not the same, so we need a specialized version
+// here to properly parse byteOffset and other parameters > 2^31
+// On Windows and Linux the types match andno additional specialization is required
+
+template <>
+struct ReadHelper<size_t> {
+    static bool Read(Value &val, size_t &out) {
+        return val.IsInt64() ? out = val.GetInt64(), true : false;
+    }
+};
+
+#endif
 
 template <class T>
 inline static bool ReadValue(Value &val, T &out) {
@@ -454,7 +474,13 @@ inline Value *FindObjectInContext(Value &val, const char * memberId, const char 
         return nullptr;
     }
     if (!it->value.IsObject()) {
-        ASSIMP_LOG_ERROR("Member \"", memberId, "\" was not of type \"", context, "\" when reading ", extraContext);
+        std::string fullContext = context;
+        if (extraContext && extraContext[0] != '\0') {
+            fullContext += " (";
+            fullContext += extraContext;
+            fullContext += ")";
+        }
+        ASSIMP_LOG_ERROR("Member \"", memberId, "\" was not of type \"object\" when reading ", fullContext);
         return nullptr;
    }
     return &it->value;
@@ -516,7 +542,5 @@ inline Value *FindNumber(Value &val, const char *id) {
 }
 
 } // namespace glTFCommon
-
-#endif // ASSIMP_BUILD_NO_GLTF_IMPORTER
 
 #endif // AI_GLFTCOMMON_H_INC

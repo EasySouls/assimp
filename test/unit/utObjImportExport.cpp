@@ -3,7 +3,7 @@
 Open Asset Import Library (assimp)
 ---------------------------------------------------------------------------
 
-Copyright (c) 2006-2025, assimp team
+Copyright (c) 2006-2026, assimp team
 
 All rights reserved.
 
@@ -49,7 +49,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 using namespace Assimp;
 
-static const float VertComponents[24 * 3] = {
+static constexpr float VertComponents[24 * 3] = {
     -0.500000, 0.500000, 0.500000,
     -0.500000, 0.500000, -0.500000,
     -0.500000, -0.500000, -0.500000,
@@ -76,7 +76,7 @@ static const float VertComponents[24 * 3] = {
     0.500000, -0.500000, 0.500000f
 };
 
-static const char *ObjModel =
+static constexpr char ObjModel[] =
         "o 1\n"
         "\n"
         "# Vertex list\n"
@@ -103,7 +103,7 @@ static const char *ObjModel =
         "\n"
         "# End of file\n";
 
-static const char *ObjModel_Issue1111 =
+static constexpr char ObjModel_Issue1111[] =
         "o 1\n"
         "\n"
         "# Vertex list\n"
@@ -408,7 +408,7 @@ TEST_F(utObjImportExport, homogeneous_coordinates_divide_by_zero_Test) {
     EXPECT_EQ(nullptr, scene);
 }
 
-TEST_F(utObjImportExport, 0based_array_Test) {
+TEST_F(utObjImportExport, zero_based_array_Test) {
     static const char *curObjModel =
             "v -0.500000 0.000000 0.400000\n"
             "v -0.500000 0.000000 -0.800000\n"
@@ -538,4 +538,47 @@ TEST_F(utObjImportExport, issue2355_mtl_texture_prefix) {
     material->GetTexture(aiTextureType_DIFFUSE, 0, &texturePath);
     // The MTL file is in `folder`, the image path should have been prefixed with the folder
     EXPECT_STREQ("folder/image.jpg", texturePath.C_Str());
+}
+
+TEST_F(utObjImportExport, face_index_too_large_for_int_is_rejected) {
+    // 4294967297 used to overflow int while parsing and silently wrap to a
+    // valid vertex index. The out-of-range index must now fail the import.
+    static constexpr char curObjModel[] =
+            "v 0 0 0\n"
+            "v 1 0 0\n"
+            "v 0 1 0\n"
+            "f 1 2 4294967297\n";
+
+    Assimp::Importer myImporter;
+    const aiScene *scene = myImporter.ReadFileFromMemory(curObjModel, sizeof(curObjModel) - 1, 0);
+    EXPECT_EQ(nullptr, scene);
+}
+
+TEST_F(utObjImportExport, scientific_notation_underflow_and_zero_mantissa) {
+    // 1e-39 used to read as 0 because 10^39 overflowed float before the divide,
+    // and 0e400 used to read as NaN because 0 * inf is NaN.
+    static constexpr char curObjModel[] =
+            "v 1e-39 0 0\n"
+            "v 0e400 0 0\n"
+            "v 1e-400 0 0\n"
+            "v 2.5e3 0 0\n"
+            "v 1e-320 0 0\n"
+            "f 1 2 3 4 5\n";
+
+    Assimp::Importer myImporter;
+    const aiScene *scene = myImporter.ReadFileFromMemory(curObjModel, sizeof(curObjModel) - 1, 0);
+    ASSERT_NE(nullptr, scene);
+    ASSERT_EQ(1U, scene->mNumMeshes);
+    const aiMesh *mesh = scene->mMeshes[0];
+    ASSERT_EQ(5U, mesh->mNumVertices);
+
+    EXPECT_NEAR(static_cast<ai_real>(1e-39), mesh->mVertices[0].x, static_cast<ai_real>(1e-41));
+    EXPECT_FLOAT_EQ(0.0f, static_cast<float>(mesh->mVertices[1].x));
+    EXPECT_FLOAT_EQ(0.0f, static_cast<float>(mesh->mVertices[2].x));
+    EXPECT_FLOAT_EQ(2500.0f, static_cast<float>(mesh->mVertices[3].x));
+#ifdef ASSIMP_DOUBLE_PRECISION
+    EXPECT_GT(mesh->mVertices[4].x, 0.0);
+#else
+    EXPECT_FLOAT_EQ(0.0f, mesh->mVertices[4].x);
+#endif
 }

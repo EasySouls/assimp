@@ -2,7 +2,7 @@
 Open Asset Import Library (assimp)
 ----------------------------------------------------------------------
 
-Copyright (c) 2006-2025, assimp team
+Copyright (c) 2006-2026, assimp team
 
 All rights reserved.
 
@@ -156,6 +156,13 @@ FBXConverter::FBXConverter(aiScene *out, const Document &doc, bool removeEmptyBo
     if (doc.Settings().readAllMaterials) {
         // unfortunately this means we have to evaluate all objects
         for (const ObjectMap::value_type &v : doc.Objects()) {
+            // id 0 is the synthetic Model::RootNode placeholder added by
+            // Document::ReadObjects(). Its element is the Objects scope itself,
+            // which carries no id/name/class-tag tokens, so it must not be
+            // evaluated as an object.
+            if (v.first == 0) {
+                continue;
+            }
 
             const Object *ob = v.second->Get();
             if (!ob) {
@@ -237,7 +244,7 @@ std::string FBXConverter::MakeUniqueNodeName(const Model *const model, const aiN
 /// When a node becomes a child of another node, that node becomes its owner and mOwnership should be released.
 struct FBXConverter::PotentialNode {
     PotentialNode() : mOwnership(new aiNode), mNode(mOwnership.get()) {}
-    PotentialNode(const std::string& name) : mOwnership(new aiNode(name)), mNode(mOwnership.get()) {}
+    explicit PotentialNode(const std::string& name) : mOwnership(new aiNode(name)), mNode(mOwnership.get()) {}
     aiNode* operator->() { return mNode; }
     std::unique_ptr<aiNode> mOwnership;
     aiNode* mNode;
@@ -1306,6 +1313,14 @@ FBXConverter::ConvertMeshMultiMaterial(const MeshGeometry &mesh, const Model &mo
     const MatIndexArray &mindices = mesh.GetMaterialIndices();
     ai_assert(mindices.size());
 
+    const std::vector<unsigned int> &faces = mesh.GetFaceIndexCounts();
+    if (mindices.size() != faces.size()) {
+        FBXImporter::LogError("material index count (", mindices.size(),
+            ") does not match face count (", faces.size(),
+            "), ignoring mesh");
+        return std::vector<unsigned int>();
+    }
+
     std::set<MatIndexArray::value_type> had;
     std::vector<unsigned int> indices;
 
@@ -1342,11 +1357,25 @@ unsigned int FBXConverter::ConvertMeshMultiMaterial(const MeshGeometry &mesh, co
             continue;
         }
         ++count_faces;
+
+        if (*itf > AI_MAX_FACE_INDICES) {
+            FBXImporter::LogError("ConvertMeshMultiMaterial: face index count ",
+                    *itf, " exceeds limit ", AI_MAX_FACE_INDICES,
+                    ". Rejecting malformed mesh.");
+            return static_cast<unsigned int>(mMeshes.size() - 1);
+        }
         count_vertices += *itf;
     }
 
     ai_assert(count_faces);
     ai_assert(count_vertices);
+
+    if (count_vertices > vertices.size()) {
+        FBXImporter::LogError("ConvertMeshMultiMaterial: face index counts sum to ",
+                count_vertices, " but mesh only has ", vertices.size(),
+                " vertices. Rejecting malformed mesh.");
+        return static_cast<unsigned int>(mMeshes.size() - 1);
+    }
 
     // mapping from output indices to DOM indexing, needed to resolve weights or blendshapes
     std::vector<unsigned int> reverseMapping;
@@ -3570,7 +3599,14 @@ void FBXConverter::InterpolateKeys(aiVectorKey *valOut, const KeyTimeList &keys,
             const KeyTimeList::value_type timeA = std::get<0>(kfl)->at(id0);
             const KeyTimeList::value_type timeB = std::get<0>(kfl)->at(id1);
 
-            const ai_real factor = timeB == timeA ? ai_real(0.) : static_cast<ai_real>((time - timeA)) / (timeB - timeA);
+            // compute in double: file-controlled int64 keytimes can be extreme
+            // enough that time-timeA or timeB-timeA overflows int64_t. Distinct
+            // int64 times may also collapse to the same double, so re-check the
+            // converted delta before dividing.
+            const double timeDelta = static_cast<double>(timeB) - static_cast<double>(timeA);
+            const ai_real factor = (timeB == timeA || timeDelta == 0.0)
+                    ? ai_real(0.)
+                    : static_cast<ai_real>((static_cast<double>(time) - static_cast<double>(timeA)) / timeDelta);
             const ai_real interpValue = static_cast<ai_real>(valueA + (valueB - valueA) * factor);
 
             result[std::get<2>(kfl)] = interpValue;

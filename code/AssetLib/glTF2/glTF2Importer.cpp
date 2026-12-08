@@ -2,7 +2,7 @@
 Open Asset Import Library (assimp)
 ----------------------------------------------------------------------
 
-Copyright (c) 2006-2025, assimp team
+Copyright (c) 2006-2026, assimp team
 
 All rights reserved.
 
@@ -60,23 +60,24 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <assimp/DefaultLogger.hpp>
 #include <assimp/Importer.hpp>
 
+#include <array>
 #include <memory>
 #include <unordered_map>
 
 #include <rapidjson/document.h>
 #include <rapidjson/rapidjson.h>
+#include <rapidjson/error/en.h>
 
 using namespace Assimp;
 using namespace glTF2;
 using namespace glTFCommon;
 
 namespace {
-
-// generate bi-tangents from normals and tangents according to spec
-struct Tangent {
-    aiVector3D xyz;
-    ai_real w;
-};
+    // generate bi-tangents from normals and tangents according to spec
+    struct Tangent {
+        aiVector3D xyz;
+        ai_real w;
+    };
 } // namespace
 
 //
@@ -179,13 +180,17 @@ static void SetMaterialTextureProperty(std::vector<int> &embeddedTexIdxs, Asset 
             // A change of coordinates is required to map glTF UV transformations into the space used by
             // Assimp. In glTF all UV origins are at 0,1 (top left of texture) in Assimp space. In Assimp
             // rotation occurs around the image center (0.5,0.5) where as in glTF rotation is around the
-            // texture origin. All three can be corrected for solely by a change of the translation since
-            // the transformations available are shape preserving. Note the importer already flips the V
-            // coordinate of the actual meshes during import.
-            const ai_real rcos(cos(-transform.mRotation));
-            const ai_real rsin(sin(-transform.mRotation));
-            transform.mTranslation.x = (static_cast<ai_real>(0.5) * transform.mScaling.x) * (-rcos + rsin + 1) + prop.TextureTransformExt_t.offset[0];
-            transform.mTranslation.y = ((static_cast<ai_real>(0.5) * transform.mScaling.y) * (rsin + rcos - 1)) + 1 - transform.mScaling.y - prop.TextureTransformExt_t.offset[1];
+            // texture origin. Furthermore, Assimp's TextureTransformProcess applies translation BEFORE scaling
+            // and rotation, whereas glTF applies translation AFTER scaling and rotation.
+            // Note the importer already flips the V coordinate of the actual meshes during import.
+            const ai_real rcos(std::cos(-transform.mRotation));
+            const ai_real rsin(std::sin(-transform.mRotation));
+            const ai_real Sx = transform.mScaling.x != 0.0 ? transform.mScaling.x : 1.0;
+            const ai_real Sy = transform.mScaling.y != 0.0 ? transform.mScaling.y : 1.0;
+            const ai_real Vx = (prop.TextureTransformExt_t.offset[0] - static_cast<ai_real>(0.5)) / Sx;
+            const ai_real Vy = (prop.TextureTransformExt_t.offset[1] - static_cast<ai_real>(0.5)) / Sy;
+            transform.mTranslation.x = rcos * Vx - rsin * Vy + static_cast<ai_real>(0.5);
+            transform.mTranslation.y = -rsin * Vx - rcos * Vy - static_cast<ai_real>(0.5);
 
             mat->AddProperty(&transform, 1, _AI_MATKEY_UVTRANSFORM_BASE, texType, texSlot);
         }
@@ -236,8 +241,7 @@ static void SetMaterialTextureProperty(std::vector<int> &embeddedTexIdxs, Asset 
     SetMaterialTextureProperty(embeddedTexIdxs, r, static_cast<TextureInfo>(prop), mat, texType, texSlot);
 
     if (prop.texture && prop.texture->source) {
-        std::string textureStrengthKey = std::string(_AI_MATKEY_TEXTURE_BASE) + "." + "strength";
-        mat->AddProperty(&prop.strength, 1, textureStrengthKey.c_str(), texType, texSlot);
+        mat->AddProperty(&prop.strength, 1, AI_MATKEY_GLTF_TEXTURE_STRENGTH(texType, texSlot));
     }
 }
 
@@ -397,6 +401,7 @@ void glTF2Importer::ImportMaterials(Asset &r) {
     const unsigned int numImportedMaterials = unsigned(r.materials.Size());
     ASSIMP_LOG_DEBUG("Importing ", numImportedMaterials, " materials");
     Material defaultMaterial;
+    defaultMaterial.name = AI_DEFAULT_MATERIAL_NAME;
 
     mScene->mNumMaterials = numImportedMaterials + 1;
     mScene->mMaterials = new aiMaterial *[mScene->mNumMaterials];
@@ -461,15 +466,58 @@ template <typename T>
 aiColor4D *GetVertexColorsForType(Ref<Accessor> input, std::vector<unsigned int> *vertexRemappingTable) {
     constexpr float max = std::numeric_limits<T>::max();
     aiColor4t<T> *colors;
-    input->ExtractData(colors, vertexRemappingTable);
-    auto output = new aiColor4D[input->count];
-    for (size_t i = 0; i < input->count; i++) {
+    size_t count = input->ExtractData(colors, vertexRemappingTable);
+    auto output = new aiColor4D[count];
+    for (size_t i = 0; i < count; i++) {
         output[i] = aiColor4D(
                 colors[i].r / max, colors[i].g / max,
                 colors[i].b / max, colors[i].a / max);
     }
     delete[] colors;
     return output;
+}
+
+template <typename T>
+aiQuaternion *GetQuaternionsForType(Ref<Accessor> input) {
+    constexpr float max = std::numeric_limits<T>::max();
+    std::array<T, 4> *quats;
+    input->ExtractData(quats);
+    std::unique_ptr<std::array<T, 4>[]> quatsPtr(quats);
+    auto output = std::make_unique<aiQuaternion[]>(input->count);
+    if constexpr (std::is_signed_v<T>) {
+        for (size_t i = 0; i < input->count; i++) {
+            output[i] = aiQuaternion(
+                    std::max(quats[i][0] / max, -1.0F), std::max(quats[i][1] / max, -1.0F),
+                    std::max(quats[i][2] / max, -1.0F), std::max(quats[i][3] / max, -1.0F));
+        }
+    } else {
+        for (size_t i = 0; i < input->count; i++) {
+            output[i] = aiQuaternion(
+                    quats[i][0] / max, quats[i][1] / max,
+                    quats[i][2] / max, quats[i][3] / max);
+        }
+    }
+    return output.release();
+}
+
+template <typename T>
+float *GetMorphWeightsForType(Ref<Accessor> input) {
+    constexpr float max = std::numeric_limits<T>::max();
+    T *weights;
+    input->ExtractData(weights);
+    std::unique_ptr<T[]> weightsPtr(weights);
+    auto output = std::make_unique<float[]>(input->count);
+    if constexpr (std::is_signed_v<T>) {
+        for (size_t i = 0; i < input->count; i++) {
+            output[i] = std::max(weights[i] / max, -1.0F);
+        }
+    }
+    else {
+        for (size_t i = 0; i < input->count; i++) {
+            output[i] = weights[i] / max;
+        }
+    }
+    return output.release();
 }
 
 void glTF2Importer::ImportMeshes(glTF2::Asset &r) {
@@ -715,9 +763,9 @@ void glTF2Importer::ImportMeshes(glTF2::Asset &r) {
                 }
             }
 
-            aiFace *faces = nullptr;
-            aiFace *facePtr = nullptr;
-            size_t nFaces = 0;
+            aiFace *faces{nullptr};
+            aiFace *facePtr{nullptr};
+            size_t nFaces{0};
 
             if (useIndexBuffer) {
                 size_t count = indexBuffer.size();
@@ -747,6 +795,10 @@ void glTF2Importer::ImportMeshes(glTF2::Asset &r) {
 
                 case PrimitiveMode_LINE_LOOP:
                 case PrimitiveMode_LINE_STRIP: {
+                    if (count < 2) {
+                        ASSIMP_LOG_WARN("The number of indices was not compatible with the LINE_LOOP/LINE_STRIP mode. The primitive was dropped.");
+                        break;
+                    }
                     nFaces = count - ((prim.mode == PrimitiveMode_LINE_STRIP) ? 1 : 0);
                     facePtr = faces = new aiFace[nFaces];
                     SetFaceAndAdvance2(facePtr, aim->mNumVertices, indexBuffer[0], indexBuffer[1]);
@@ -754,7 +806,9 @@ void glTF2Importer::ImportMeshes(glTF2::Asset &r) {
                         SetFaceAndAdvance2(facePtr, aim->mNumVertices, indexBuffer[i - 1], indexBuffer[i]);
                     }
                     if (prim.mode == PrimitiveMode_LINE_LOOP) { // close the loop
-                        SetFaceAndAdvance2(facePtr, aim->mNumVertices, indexBuffer[static_cast<int>(count) - 1], faces[0].mIndices[0]);
+                        // Use the first index directly: the first face is dropped when its
+                        // indices are out of range, which would leave faces[0].mIndices null.
+                        SetFaceAndAdvance2(facePtr, aim->mNumVertices, indexBuffer[count - 1], indexBuffer[0]);
                     }
                     break;
                 }
@@ -765,13 +819,20 @@ void glTF2Importer::ImportMeshes(glTF2::Asset &r) {
                         ASSIMP_LOG_WARN("The number of vertices was not compatible with the TRIANGLES mode. Some vertices were dropped.");
                         count = nFaces * 3;
                     }
-                    facePtr = faces = new aiFace[nFaces];
-                    for (unsigned int i = 0; i < count; i += 3) {
-                        SetFaceAndAdvance3(facePtr, aim->mNumVertices, indexBuffer[i], indexBuffer[i + 1], indexBuffer[i + 2]);
+                    // copycd:: than > 0
+                    if (nFaces > 0) {
+                        facePtr = faces = new aiFace[nFaces];
+                        for (unsigned int i = 0; i < count; i += 3) {
+                            SetFaceAndAdvance3(facePtr, aim->mNumVertices, indexBuffer[i], indexBuffer[i + 1], indexBuffer[i + 2]);
+                        }
                     }
                     break;
                 }
                 case PrimitiveMode_TRIANGLE_STRIP: {
+                    if (count < 3) {
+                        ASSIMP_LOG_WARN("The number of indices was not compatible with the TRIANGLE_STRIP mode. The primitive was dropped.");
+                        break;
+                    }
                     nFaces = count - 2;
                     facePtr = faces = new aiFace[nFaces];
                     for (unsigned int i = 0; i < nFaces; ++i) {
@@ -787,6 +848,10 @@ void glTF2Importer::ImportMeshes(glTF2::Asset &r) {
                     break;
                 }
                 case PrimitiveMode_TRIANGLE_FAN:
+                    if (count < 3) {
+                        ASSIMP_LOG_WARN("The number of indices was not compatible with the TRIANGLE_FAN mode. The primitive was dropped.");
+                        break;
+                    }
                     nFaces = count - 2;
                     facePtr = faces = new aiFace[nFaces];
                     SetFaceAndAdvance3(facePtr, aim->mNumVertices, indexBuffer[0], indexBuffer[1], indexBuffer[2]);
@@ -825,6 +890,10 @@ void glTF2Importer::ImportMeshes(glTF2::Asset &r) {
 
                 case PrimitiveMode_LINE_LOOP:
                 case PrimitiveMode_LINE_STRIP: {
+                    if (count < 2) {
+                        ASSIMP_LOG_WARN("The number of vertices was not compatible with the LINE_LOOP/LINE_STRIP mode. The primitive was dropped.");
+                        break;
+                    }
                     nFaces = count - ((prim.mode == PrimitiveMode_LINE_STRIP) ? 1 : 0);
                     facePtr = faces = new aiFace[nFaces];
                     SetFaceAndAdvance2(facePtr, aim->mNumVertices, 0, 1);
@@ -850,6 +919,10 @@ void glTF2Importer::ImportMeshes(glTF2::Asset &r) {
                     break;
                 }
                 case PrimitiveMode_TRIANGLE_STRIP: {
+                    if (count < 3) {
+                        ASSIMP_LOG_WARN("The number of vertices was not compatible with the TRIANGLE_STRIP mode. The primitive was dropped.");
+                        break;
+                    }
                     nFaces = count - 2;
                     facePtr = faces = new aiFace[nFaces];
                     for (unsigned int i = 0; i < nFaces; ++i) {
@@ -865,6 +938,10 @@ void glTF2Importer::ImportMeshes(glTF2::Asset &r) {
                     break;
                 }
                 case PrimitiveMode_TRIANGLE_FAN:
+                    if (count < 3) {
+                        ASSIMP_LOG_WARN("The number of vertices was not compatible with the TRIANGLE_FAN mode. The primitive was dropped.");
+                        break;
+                    }
                     nFaces = count - 2;
                     facePtr = faces = new aiFace[nFaces];
                     SetFaceAndAdvance3(facePtr, aim->mNumVertices, 0, 1, 2);
@@ -1029,56 +1106,130 @@ static void GetNodeTransform(aiMatrix4x4 &matrix, const glTF2::Node &node) {
 }
 
 static void BuildVertexWeightMapping(Mesh::Primitive &primitive, std::vector<std::vector<aiVertexWeight>> &map, std::vector<unsigned int>* vertexRemappingTablePtr) {
-
     Mesh::Primitive::Attributes &attr = primitive.attributes;
     if (attr.weight.empty() || attr.joint.empty()) {
         return;
     }
-    if (attr.weight[0]->count != attr.joint[0]->count) {
-        return;
+    if (attr.weight.size() != attr.joint.size()) {
+        throw DeadlyImportError("GLTF: JOINTS_n and WEIGHTS_n attribute counts must match");
+    }
+    for (size_t w = 0; w < attr.weight.size(); ++w) {
+        if (attr.weight[w]->count != attr.joint[w]->count) {
+            throw DeadlyImportError("GLTF: JOINTS_n and WEIGHTS_n accessor counts must match");
+        }
+        if (attr.weight[w]->componentType != ComponentType_FLOAT &&
+                attr.weight[w]->componentType != ComponentType_UNSIGNED_BYTE &&
+                attr.weight[w]->componentType != ComponentType_UNSIGNED_SHORT) {
+            throw DeadlyImportError(
+                    "GLTF: unsupported skin weight componentType ", attr.weight[w]->componentType);
+        }
+        if (attr.joint[w]->componentType != ComponentType_UNSIGNED_BYTE &&
+                attr.joint[w]->componentType != ComponentType_UNSIGNED_SHORT &&
+                attr.joint[w]->componentType != ComponentType_UNSIGNED_INT) {
+            throw DeadlyImportError(
+                    "GLTF: unsupported skin joint componentType ", attr.joint[w]->componentType);
+        }
     }
 
-    size_t num_vertices = 0;
+    size_t numVertices = 0;
 
     struct Weights {
         float values[4];
     };
-    Weights **weights = new Weights*[attr.weight.size()];
-    for (size_t w = 0; w < attr.weight.size(); ++w) {
-        num_vertices = attr.weight[w]->ExtractData(weights[w], vertexRemappingTablePtr);
-    }
 
-    struct Indices8 {
-        uint8_t values[4];
-    };
-    struct Indices16 {
-        uint16_t values[4];
-    };
-    Indices8 **indices8 = nullptr;
-    Indices16 **indices16 = nullptr;
-    if (attr.joint[0]->GetElementSize() == 4) {
-        indices8 = new Indices8*[attr.joint.size()];
-        for (size_t j = 0; j < attr.joint.size(); ++j) {
-            attr.joint[j]->ExtractData(indices8[j], vertexRemappingTablePtr);
+    auto extractWeights = [vertexRemappingTablePtr](Accessor &accessor, std::unique_ptr<Weights[]> &outWeights) -> size_t {
+        if (accessor.componentType == ComponentType_FLOAT) {
+            Weights *weights = nullptr;
+            const size_t count = accessor.ExtractData(weights, vertexRemappingTablePtr);
+            outWeights.reset(weights);
+            return count;
         }
-    } else {
-        indices16 = new Indices16 *[attr.joint.size()];
-        for (size_t j = 0; j < attr.joint.size(); ++j) {
-            attr.joint[j]->ExtractData(indices16[j], vertexRemappingTablePtr);
+
+        auto extractPackedWeights = [&](auto packedZero, float scale) -> size_t {
+            using PackedType = decltype(packedZero);
+            struct PackedWeights {
+                PackedType values[4];
+            };
+            PackedWeights *packedWeights = nullptr;
+            const size_t count = accessor.ExtractData(packedWeights, vertexRemappingTablePtr);
+            std::unique_ptr<PackedWeights[]> packedWeightsPtr(packedWeights);
+            outWeights.reset(new Weights[count]);
+            for (size_t i = 0; i < count; ++i) {
+                for (size_t j = 0; j < 4; ++j) {
+                    outWeights[i].values[j] = static_cast<float>(packedWeightsPtr[i].values[j]) * scale;
+                }
+            }
+            return count;
+        };
+
+        if (accessor.componentType == ComponentType_UNSIGNED_BYTE) {
+            return extractPackedWeights(uint8_t{}, accessor.normalized ? 1.0f / 255.0f : 1.0f);
+        }
+
+        if (accessor.componentType == ComponentType_UNSIGNED_SHORT) {
+            return extractPackedWeights(uint16_t{}, accessor.normalized ? 1.0f / 65535.0f : 1.0f);
+        }
+
+        throw DeadlyImportError("GLTF: unsupported skin weight componentType ", accessor.componentType);
+    };
+
+    struct Indices {
+        unsigned int values[4];
+    };
+
+    auto extractIndices = [vertexRemappingTablePtr](Accessor &accessor, std::vector<Indices> &outIndices) -> size_t {
+        auto extractPackedIndices = [&](auto packedZero) -> size_t {
+            using PackedType = decltype(packedZero);
+            struct PackedIndices {
+                PackedType values[4];
+            };
+            PackedIndices *packedIndices = nullptr;
+            const size_t count = accessor.ExtractData(packedIndices, vertexRemappingTablePtr);
+            std::unique_ptr<PackedIndices[]> packedIndicesPtr(packedIndices);
+            outIndices.resize(count);
+            for (size_t i = 0; i < count; ++i) {
+                for (size_t j = 0; j < 4; ++j) {
+                    outIndices[i].values[j] = static_cast<unsigned int>(packedIndicesPtr[i].values[j]);
+                }
+            }
+            return count;
+        };
+
+        if (accessor.componentType == ComponentType_UNSIGNED_BYTE) {
+            return extractPackedIndices(uint8_t{});
+        }
+
+        if (accessor.componentType == ComponentType_UNSIGNED_SHORT) {
+            return extractPackedIndices(uint16_t{});
+        }
+
+        if (accessor.componentType == ComponentType_UNSIGNED_INT) {
+            return extractPackedIndices(uint32_t{});
+        }
+
+        throw DeadlyImportError("GLTF: unsupported skin joint componentType ", accessor.componentType);
+    };
+
+    std::vector<std::unique_ptr<Weights[]>> weights(attr.weight.size());
+    std::vector<std::vector<Indices>> indices(attr.joint.size());
+    for (size_t w = 0; w < attr.weight.size(); ++w) {
+        const size_t weightCount = extractWeights(*attr.weight[w], weights[w]);
+        const size_t jointCount = extractIndices(*attr.joint[w], indices[w]);
+        if (weightCount != jointCount) {
+            throw DeadlyImportError("GLTF: extracted JOINTS_n and WEIGHTS_n counts must match");
+        }
+        if (w == 0) {
+            numVertices = weightCount;
+        } else if (weightCount != numVertices) {
+            throw DeadlyImportError(
+                    "GLTF: all JOINTS_n and WEIGHTS_n attributes must have the same count");
         }
     }
 
-    // No indices are an invalid usecase
-    if (nullptr == indices8 && nullptr == indices16) {
-        // Something went completely wrong!
-        ai_assert(false);
-        return;
-    }
-
     for (size_t w = 0; w < attr.weight.size(); ++w) {
-        for (size_t i = 0; i < num_vertices; ++i) {
+        for (size_t i = 0; i < numVertices; ++i) {
             for (int j = 0; j < 4; ++j) {
-                const unsigned int bone = (indices8 != nullptr) ? indices8[w][i].values[j] : indices16[w][i].values[j];
+                const unsigned int bone = indices[w][i].values[j];
                 const float weight = weights[w][i].values[j];
                 if (weight > 0 && bone < map.size()) {
                     map[bone].reserve(8);
@@ -1087,17 +1238,6 @@ static void BuildVertexWeightMapping(Mesh::Primitive &primitive, std::vector<std
             }
         }
     }
-
-    for (size_t w = 0; w < attr.weight.size(); ++w) {
-        delete[] weights[w];
-        if(indices8)
-            delete[] indices8[w];
-        if (indices16)
-            delete[] indices16[w];
-    }
-    delete[] weights;
-    delete[] indices8;
-    delete[] indices16;
 }
 
 static std::string GetNodeName(const Node &node) {
@@ -1298,23 +1438,26 @@ void glTF2Importer::ImportNodes(glTF2::Asset &r) {
 }
 
 struct AnimationSamplers {
-    AnimationSamplers() :
-            translation(nullptr),
-            rotation(nullptr),
-            scale(nullptr),
-            weight(nullptr) {
-        // empty
-    }
+    AnimationSamplers() = default;
 
-    Animation::Sampler *translation;
-    Animation::Sampler *rotation;
-    Animation::Sampler *scale;
-    Animation::Sampler *weight;
+    Animation::Sampler *translation = nullptr;
+    Animation::Sampler *rotation = nullptr;
+    Animation::Sampler *scale = nullptr;
+    Animation::Sampler *weight = nullptr;
 };
 
 struct vec4f {
     float x, y, z, w;
 };
+
+static aiAnimInterpolation MapInterpolation(Interpolation interp) {
+    switch (interp) {
+        case Interpolation_STEP: return aiAnimInterpolation_Step;
+        case Interpolation_CUBICSPLINE: return aiAnimInterpolation_Cubic_Spline;
+        default: return aiAnimInterpolation_Linear;
+    }
+}
+
 aiNodeAnim *CreateNodeAnim(glTF2::Asset &, Node &node, AnimationSamplers &samplers) {
     aiNodeAnim *anim = new aiNodeAnim();
 
@@ -1326,7 +1469,6 @@ aiNodeAnim *CreateNodeAnim(glTF2::Asset &, Node &node, AnimationSamplers &sample
         if (samplers.translation && samplers.translation->input && samplers.translation->output) {
             float *times = nullptr;
             samplers.translation->input->ExtractData(times);
-            //aiVector3D *values = nullptr;
             vec4f *tmp_values = nullptr;
             size_t numItems = samplers.translation->output->ExtractData(tmp_values);
             aiVector3D *values = new aiVector3D[numItems];
@@ -1337,13 +1479,31 @@ aiNodeAnim *CreateNodeAnim(glTF2::Asset &, Node &node, AnimationSamplers &sample
             }
             delete[] tmp_values;
 
-            anim->mNumPositionKeys = static_cast<unsigned int>(samplers.translation->input->count);
-            anim->mPositionKeys = new aiVectorKey[anim->mNumPositionKeys];
-            unsigned int ii = (samplers.translation->interpolation == Interpolation_CUBICSPLINE) ? 1 : 0;
-            for (unsigned int i = 0; i < anim->mNumPositionKeys; ++i) {
-                anim->mPositionKeys[i].mTime = times[i] * kMillisecondsFromSeconds;
-                anim->mPositionKeys[i].mValue = values[ii];
-                ii += (samplers.translation->interpolation == Interpolation_CUBICSPLINE) ? 3 : 1;
+            const bool isCubic = (samplers.translation->interpolation == Interpolation_CUBICSPLINE);
+            const aiAnimInterpolation interpType = MapInterpolation(samplers.translation->interpolation);
+            const unsigned int numLogicalKeys = static_cast<unsigned int>(samplers.translation->input->count);
+
+            if (isCubic) {
+                // Store as triplets: in-tangent, value, out-tangent per logical key
+                anim->mNumPositionKeys = numLogicalKeys * 3;
+                anim->mPositionKeys = new aiVectorKey[anim->mNumPositionKeys];
+                for (unsigned int i = 0; i < numLogicalKeys; ++i) {
+                    unsigned int srcBase = i * 3;
+                    unsigned int dstBase = i * 3;
+                    for (unsigned int t = 0; t < 3; ++t) {
+                        anim->mPositionKeys[dstBase + t].mTime = times[i] * kMillisecondsFromSeconds;
+                        anim->mPositionKeys[dstBase + t].mValue = values[srcBase + t];
+                        anim->mPositionKeys[dstBase + t].mInterpolation = interpType;
+                    }
+                }
+            } else {
+                anim->mNumPositionKeys = numLogicalKeys;
+                anim->mPositionKeys = new aiVectorKey[anim->mNumPositionKeys];
+                for (unsigned int i = 0; i < anim->mNumPositionKeys; ++i) {
+                    anim->mPositionKeys[i].mTime = times[i] * kMillisecondsFromSeconds;
+                    anim->mPositionKeys[i].mValue = values[i];
+                    anim->mPositionKeys[i].mInterpolation = interpType;
+                }
             }
             delete[] times;
             delete[] values;
@@ -1360,17 +1520,59 @@ aiNodeAnim *CreateNodeAnim(glTF2::Asset &, Node &node, AnimationSamplers &sample
             float *times = nullptr;
             samplers.rotation->input->ExtractData(times);
             aiQuaternion *values = nullptr;
-            samplers.rotation->output->ExtractData(values);
-            anim->mNumRotationKeys = static_cast<unsigned int>(samplers.rotation->input->count);
-            anim->mRotationKeys = new aiQuatKey[anim->mNumRotationKeys];
-            unsigned int ii = (samplers.rotation->interpolation == Interpolation_CUBICSPLINE) ? 1 : 0;
-            for (unsigned int i = 0; i < anim->mNumRotationKeys; ++i) {
-                anim->mRotationKeys[i].mTime = times[i] * kMillisecondsFromSeconds;
-                anim->mRotationKeys[i].mValue.x = values[ii].w;
-                anim->mRotationKeys[i].mValue.y = values[ii].x;
-                anim->mRotationKeys[i].mValue.z = values[ii].y;
-                anim->mRotationKeys[i].mValue.w = values[ii].z;
-                ii += (samplers.rotation->interpolation == Interpolation_CUBICSPLINE) ? 3 : 1;
+            if (samplers.rotation->output->normalized) {
+                switch (samplers.rotation->output->componentType) {
+                case ComponentType_BYTE:
+                    values = GetQuaternionsForType<int8_t>(samplers.rotation->output);
+                    break;
+                case ComponentType_UNSIGNED_BYTE:
+                    values = GetQuaternionsForType<uint8_t>(samplers.rotation->output);
+                    break;
+                case ComponentType_SHORT:
+                    values = GetQuaternionsForType<int16_t>(samplers.rotation->output);
+                    break;
+                case ComponentType_UNSIGNED_SHORT:
+                    values = GetQuaternionsForType<uint16_t>(samplers.rotation->output);
+                    break;
+                default:
+                    throw DeadlyImportError("GLTF: Invalid component type for normalized quaternion ", ai_to_string(samplers.rotation->output->componentType));
+                }
+            } else if (samplers.rotation->output->componentType == ComponentType_FLOAT) {
+                samplers.rotation->output->ExtractData(values);
+            } else {
+                throw DeadlyImportError("GLTF: Invalid component type for quaternion ", ai_to_string(samplers.rotation->output->componentType));
+            }
+
+            const bool isCubic = (samplers.rotation->interpolation == Interpolation_CUBICSPLINE);
+            const aiAnimInterpolation interpType = MapInterpolation(samplers.rotation->interpolation);
+            const unsigned int numLogicalKeys = static_cast<unsigned int>(samplers.rotation->input->count);
+
+            if (isCubic) {
+                anim->mNumRotationKeys = numLogicalKeys * 3;
+                anim->mRotationKeys = new aiQuatKey[anim->mNumRotationKeys];
+                for (unsigned int i = 0; i < numLogicalKeys; ++i) {
+                    unsigned int srcBase = i * 3;
+                    unsigned int dstBase = i * 3;
+                    for (unsigned int t = 0; t < 3; ++t) {
+                        anim->mRotationKeys[dstBase + t].mTime = times[i] * kMillisecondsFromSeconds;
+                        anim->mRotationKeys[dstBase + t].mValue.x = values[srcBase + t].w;
+                        anim->mRotationKeys[dstBase + t].mValue.y = values[srcBase + t].x;
+                        anim->mRotationKeys[dstBase + t].mValue.z = values[srcBase + t].y;
+                        anim->mRotationKeys[dstBase + t].mValue.w = values[srcBase + t].z;
+                        anim->mRotationKeys[dstBase + t].mInterpolation = interpType;
+                    }
+                }
+            } else {
+                anim->mNumRotationKeys = numLogicalKeys;
+                anim->mRotationKeys = new aiQuatKey[anim->mNumRotationKeys];
+                for (unsigned int i = 0; i < anim->mNumRotationKeys; ++i) {
+                    anim->mRotationKeys[i].mTime = times[i] * kMillisecondsFromSeconds;
+                    anim->mRotationKeys[i].mValue.x = values[i].w;
+                    anim->mRotationKeys[i].mValue.y = values[i].x;
+                    anim->mRotationKeys[i].mValue.z = values[i].y;
+                    anim->mRotationKeys[i].mValue.w = values[i].z;
+                    anim->mRotationKeys[i].mInterpolation = interpType;
+                }
             }
             delete[] times;
             delete[] values;
@@ -1389,13 +1591,30 @@ aiNodeAnim *CreateNodeAnim(glTF2::Asset &, Node &node, AnimationSamplers &sample
             samplers.scale->input->ExtractData(times);
             aiVector3D *values = nullptr;
             samplers.scale->output->ExtractData(values);
-            anim->mNumScalingKeys = static_cast<unsigned int>(samplers.scale->input->count);
-            anim->mScalingKeys = new aiVectorKey[anim->mNumScalingKeys];
-            unsigned int ii = (samplers.scale->interpolation == Interpolation_CUBICSPLINE) ? 1 : 0;
-            for (unsigned int i = 0; i < anim->mNumScalingKeys; ++i) {
-                anim->mScalingKeys[i].mTime = times[i] * kMillisecondsFromSeconds;
-                anim->mScalingKeys[i].mValue = values[ii];
-                ii += (samplers.scale->interpolation == Interpolation_CUBICSPLINE) ? 3 : 1;
+            const bool isCubic = (samplers.scale->interpolation == Interpolation_CUBICSPLINE);
+            const aiAnimInterpolation interpType = MapInterpolation(samplers.scale->interpolation);
+            const unsigned int numLogicalKeys = static_cast<unsigned int>(samplers.scale->input->count);
+
+            if (isCubic) {
+                anim->mNumScalingKeys = numLogicalKeys * 3;
+                anim->mScalingKeys = new aiVectorKey[anim->mNumScalingKeys];
+                for (unsigned int i = 0; i < numLogicalKeys; ++i) {
+                    unsigned int srcBase = i * 3;
+                    unsigned int dstBase = i * 3;
+                    for (unsigned int t = 0; t < 3; ++t) {
+                        anim->mScalingKeys[dstBase + t].mTime = times[i] * kMillisecondsFromSeconds;
+                        anim->mScalingKeys[dstBase + t].mValue = values[srcBase + t];
+                        anim->mScalingKeys[dstBase + t].mInterpolation = interpType;
+                    }
+                }
+            } else {
+                anim->mNumScalingKeys = numLogicalKeys;
+                anim->mScalingKeys = new aiVectorKey[anim->mNumScalingKeys];
+                for (unsigned int i = 0; i < anim->mNumScalingKeys; ++i) {
+                    anim->mScalingKeys[i].mTime = times[i] * kMillisecondsFromSeconds;
+                    anim->mScalingKeys[i].mValue = values[i];
+                    anim->mScalingKeys[i].mInterpolation = interpType;
+                }
             }
             delete[] times;
             delete[] values;
@@ -1427,7 +1646,31 @@ aiMeshMorphAnim *CreateMeshMorphAnim(glTF2::Asset &, Node &node, AnimationSample
             float *times = nullptr;
             samplers.weight->input->ExtractData(times);
             float *values = nullptr;
-            samplers.weight->output->ExtractData(values);
+
+            if (samplers.weight->output->normalized) {
+                switch (samplers.weight->output->componentType) {
+                case ComponentType_BYTE:
+                    values = GetMorphWeightsForType<int8_t>(samplers.weight->output);
+                    break;
+                case ComponentType_UNSIGNED_BYTE:
+                    values = GetMorphWeightsForType<uint8_t>(samplers.weight->output);
+                    break;
+                case ComponentType_SHORT:
+                    values = GetMorphWeightsForType<int16_t>(samplers.weight->output);
+                    break;
+                case ComponentType_UNSIGNED_SHORT:
+                    values = GetMorphWeightsForType<uint16_t>(samplers.weight->output);
+                    break;
+                default:
+                    throw DeadlyImportError("GLTF: Invalid component type for normalized morph weights ", ai_to_string(samplers.weight->output->componentType));
+                }
+
+            } else if (samplers.weight->output->componentType == ComponentType_FLOAT) {
+                samplers.weight->output->ExtractData(values);
+            } else {
+                throw DeadlyImportError("GLTF: Invalid component type for morph weights ", ai_to_string(samplers.weight->output->componentType));
+            }
+           
             anim->mNumKeys = static_cast<uint32_t>(samplers.weight->input->count);
 
             // for Interpolation_CUBICSPLINE can have more outputs
@@ -1546,10 +1789,17 @@ void glTF2Importer::ImportAnimations(glTF2::Asset &r) {
             int j = 0;
             for (auto &iter : samplers) {
                 if ((nullptr != iter.second.rotation) || (nullptr != iter.second.scale) || (nullptr != iter.second.translation)) {
-                    ai_anim->mChannels[j] = CreateNodeAnim(r, r.nodes[iter.first], iter.second);
+                    Ref<Node> targetNode = r.nodes.Get(iter.first);
+                    Node *nodePtr = targetNode ? targetNode.operator->() : nullptr;
+                    if (!nodePtr) {
+                        ASSIMP_LOG_WARN("Animation ", anim.name, ": Invalid target node index ", iter.first, ". Skipping channel.");
+                        continue;
+                    }
+                    ai_anim->mChannels[j] = CreateNodeAnim(r, *nodePtr, iter.second);
                     ++j;
                 }
             }
+            ai_anim->mNumChannels = j;
         }
 
         ai_anim->mNumMorphMeshChannels = numMorphMeshChannels;
@@ -1559,10 +1809,17 @@ void glTF2Importer::ImportAnimations(glTF2::Asset &r) {
             int j = 0;
             for (auto &iter : samplers) {
                 if (nullptr != iter.second.weight) {
-                    ai_anim->mMorphMeshChannels[j] = CreateMeshMorphAnim(r, r.nodes[iter.first], iter.second);
+                    Ref<Node> targetNode = r.nodes.Get(iter.first);
+                    Node *nodePtr = targetNode ? targetNode.operator->() : nullptr;
+                    if (!nodePtr) {
+                        ASSIMP_LOG_WARN("Animation ", anim.name, ": Invalid target node index ", iter.first, ". Skipping morph channel.");
+                        continue;
+                    }
+                    ai_anim->mMorphMeshChannels[j] = CreateMeshMorphAnim(r, *nodePtr, iter.second);
                     ++j;
                 }
             }
+            ai_anim->mNumMorphMeshChannels = j;
         }
 
         // Use the latest key-frame for the duration of the animation
@@ -1607,6 +1864,11 @@ void glTF2Importer::ImportAnimations(glTF2::Asset &r) {
 
         ai_anim->mDuration = maxDuration;
         ai_anim->mTicksPerSecond = 1000.0;
+
+        if (anim.extras.HasExtras()) {
+            ai_anim->mMetaData = new aiMetadata;
+            ParseExtras(ai_anim->mMetaData, anim.extras);
+        }
     }
 }
 
@@ -1649,20 +1911,24 @@ void glTF2Importer::ImportEmbeddedTextures(glTF2::Asset &r) {
         void *data = img.StealData();
 
         tex->mFilename = img.name;
+        if (img.name.empty() && img.bufferView) {
+            tex->mFilename = img.bufferView->name;
+        }
         tex->mWidth = static_cast<unsigned int>(length);
         tex->mHeight = 0;
         tex->pcData = reinterpret_cast<aiTexel *>(data);
 
         if (!img.mimeType.empty()) {
-            const char *ext = strchr(img.mimeType.c_str(), '/') + 1;
-            if (ext) {
+            const char *slash = strchr(img.mimeType.c_str(), '/');
+            if (slash != nullptr) {
+                const char *ext = slash + 1;
                 if (strncmp(ext, "jpeg", 4) == 0) {
                     ext = "jpg";
                 } else if (strcmp(ext, "ktx2") == 0) { // basisu: ktx remains
                     ext = "kx2";
                 } else if (strcmp(ext, "basis") == 0) { // basisu
                     ext = "bu";
-                }
+                } // webp requires no transformation
 
                 size_t len = strlen(ext);
                 if (len > 3) len = 3;
@@ -1680,7 +1946,8 @@ void glTF2Importer::ImportCommonMetadata(glTF2::Asset &a) {
     const bool hasGenerator = !a.asset.generator.empty();
     const bool hasCopyright = !a.asset.copyright.empty();
     const bool hasSceneMetadata = a.scene->customExtensions;
-    if (hasVersion || hasGenerator || hasCopyright || hasSceneMetadata) {
+    const bool hasSceneExtras = a.scene->extras.HasExtras();
+    if (hasVersion || hasGenerator || hasCopyright || hasSceneMetadata || hasSceneExtras) {
         mScene->mMetaData = new aiMetadata;
         if (hasVersion) {
             mScene->mMetaData->Add(AI_METADATA_SOURCE_FORMAT_VERSION, aiString(a.asset.version));
@@ -1693,6 +1960,9 @@ void glTF2Importer::ImportCommonMetadata(glTF2::Asset &a) {
         }
         if (hasSceneMetadata) {
             ParseExtensions(mScene->mMetaData, a.scene->customExtensions);
+        }
+        if (hasSceneExtras) {
+            ParseExtras(mScene->mMetaData, a.scene->extras);
         }
     }
 }

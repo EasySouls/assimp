@@ -2,7 +2,7 @@
 Open Asset Import Library (assimp)
 ----------------------------------------------------------------------
 
-Copyright (c) 2006-2025, assimp team
+Copyright (c) 2006-2026, assimp team
 
 All rights reserved.
 
@@ -45,6 +45,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <assimp/StringUtils.h>
 #include <assimp/DefaultLogger.hpp>
 #include <assimp/Base64.hpp>
+#include <assimp/MathFunctions.h>
 #include <rapidjson/document.h>
 #include <rapidjson/schema.h>
 #include <rapidjson/stringbuffer.h>
@@ -438,7 +439,6 @@ unsigned int LazyDict<T>::Remove(const char *id) {
 
     const unsigned int index = objIt->second;
 
-    mAsset.mUsedIds[id] = false;
     mObjsById.erase(id);
     mObjsByOIndex.erase(index);
     delete mObjs[index];
@@ -472,7 +472,6 @@ unsigned int LazyDict<T>::Remove(const char *id) {
 
 template <class T>
 Ref<T> LazyDict<T>::Retrieve(unsigned int i) {
-
     typename Dict::iterator it = mObjsByOIndex.find(i);
     if (it != mObjsByOIndex.end()) { // already created?
         return Ref<T>(mObjs, it->second);
@@ -540,16 +539,11 @@ Ref<T> LazyDict<T>::Add(T *obj) {
     mObjs.push_back(obj);
     mObjsByOIndex[obj->oIndex] = idx;
     mObjsById[obj->id] = idx;
-    mAsset.mUsedIds[obj->id] = true;
     return Ref<T>(mObjs, idx);
 }
 
 template <class T>
 Ref<T> LazyDict<T>::Create(const char *id) {
-    Asset::IdMap::iterator it = mAsset.mUsedIds.find(id);
-    if (it != mAsset.mUsedIds.end()) {
-        throw DeadlyImportError("GLTF: two objects with the same ID exist");
-    }
     T *inst = new T();
     unsigned int idx = unsigned(mObjs.size());
     inst->id = id;
@@ -565,11 +559,12 @@ inline Buffer::Buffer() :
         byteLength(0),
         type(Type_arraybuffer),
         EncodedRegion_Current(nullptr),
-        mIsSpecial(false) {}
+        mIsSpecial(false) {
+    // empty
+}
 
 inline Buffer::~Buffer() {
-    for (SEncodedRegion *reg : EncodedRegion_List)
-        delete reg;
+    for (SEncodedRegion *reg : EncodedRegion_List) delete reg;
 }
 
 inline const char *Buffer::TranslateId(Asset & /*r*/, const char *id) {
@@ -693,7 +688,6 @@ inline void Buffer::EncodedRegion_SetCurrent(const std::string &pID) {
 }
 
 inline bool Buffer::ReplaceData(const size_t pBufferData_Offset, const size_t pBufferData_Count, const uint8_t *pReplace_Data, const size_t pReplace_Count) {
-
     if ((pBufferData_Count == 0) || (pReplace_Count == 0) || (pReplace_Data == nullptr)) {
         return false;
     }
@@ -809,8 +803,7 @@ inline uint8_t *BufferView::GetPointerAndTailSize(size_t accOffset, size_t& outT
         }
     }
 
-    if (offset >= buffer->byteLength)
-    {
+    if (offset >= buffer->byteLength) {
         outTailSize = 0;
         return nullptr;
     }
@@ -831,10 +824,27 @@ inline void Accessor::Sparse::PopulateData(size_t numBytes, const uint8_t *bytes
 }
 
 inline void Accessor::Sparse::PatchData(unsigned int elementSize) {
+    if (!indices || !values) {
+        throw DeadlyImportError("Invalid sparse accessor. Missing required indices or values.");
+    }
+
     size_t indicesTailDataSize;
     uint8_t *pIndices = indices->GetPointerAndTailSize(indicesByteOffset, indicesTailDataSize);
+    
+    // GUARD 1: Block pointer arithmetic if indices data stream fails to resolve
+    if (!pIndices) {
+        throw DeadlyImportError("Invalid sparse accessor. Incomplete or missing indices data stream.");
+    }
+
     const unsigned int indexSize = int(ComponentTypeSize(indicesType));
-    uint8_t *indicesEnd = pIndices + count * indexSize;
+    
+    // Safely compute count * indexSize to prevent integer overflow
+    size_t indicesDataSize;
+    if (!Assimp::Math::SafeMultiply(count, static_cast<size_t>(indexSize), indicesDataSize)) {
+        throw DeadlyImportError("Invalid sparse accessor. Integer overflow in indices size calculation.");
+    }
+    
+    uint8_t *indicesEnd = pIndices + indicesDataSize;
 
     if ((uint64_t)indicesEnd > (uint64_t)pIndices + indicesTailDataSize) {
         throw DeadlyImportError("Invalid sparse accessor. Indices outside allocated memory.");
@@ -842,6 +852,21 @@ inline void Accessor::Sparse::PatchData(unsigned int elementSize) {
 
     size_t valuesTailDataSize;
     uint8_t* pValues = values->GetPointerAndTailSize(valuesByteOffset, valuesTailDataSize);
+
+    // Safely compute elementSize * count to prevent integer overflow
+    size_t requiredValuesSize;
+    if (!Assimp::Math::SafeMultiply(static_cast<size_t>(elementSize), count, requiredValuesSize)) {
+        throw DeadlyImportError("Invalid sparse accessor. Integer overflow in values size calculation.");
+    }
+    
+    if (requiredValuesSize > valuesTailDataSize) {
+        throw DeadlyImportError("Invalid sparse accessor. Values outside allocated memory.");
+    }
+
+    // GUARD 2: Block memory copying if values data stream fails to resolve
+    if (!pValues) {
+        throw DeadlyImportError("Invalid sparse accessor. Incomplete or missing values data stream.");
+    }
 
     if (elementSize * count > valuesTailDataSize) {
         throw DeadlyImportError("Invalid sparse accessor. Indices outside allocated memory.");
@@ -863,13 +888,17 @@ inline void Accessor::Sparse::PatchData(unsigned int elementSize) {
             throw DeadlyImportError("Unsupported component type in index.");
         }
 
-        offset *= elementSize;
+        // Safely compute offset * elementSize to prevent integer overflow
+        size_t byteOffset_{0};
+        if (!Assimp::Math::SafeMultiply(offset, static_cast<size_t>(elementSize), byteOffset_)) {
+            throw DeadlyImportError("Invalid sparse accessor. Integer overflow in byte offset calculation.");
+        }
 
-        if (offset + elementSize > data.size()) {
+        if ((byteOffset_ + elementSize) > data.size()) {
             throw DeadlyImportError("Invalid sparse accessor. Byte offset for patching points outside allocated memory.");
         }
 
-        std::memcpy(data.data() + offset, pValues, elementSize);
+        std::memcpy(data.data() + byteOffset_, pValues, elementSize);
 
         pValues += elementSize;
         pIndices += indexSize;
@@ -883,6 +912,7 @@ inline void Accessor::Read(Value &obj, Asset &r) {
 
     byteOffset = MemberOrDefault(obj, "byteOffset", size_t(0));
     componentType = MemberOrDefault(obj, "componentType", ComponentType_BYTE);
+    normalized = MemberOrDefault(obj, "normalized", false);
     {
         const Value *countValue = FindUInt(obj, "count");
         if (!countValue) {
@@ -896,7 +926,9 @@ inline void Accessor::Read(Value &obj, Asset &r) {
 
     if (bufferView) {
         // Check length
-        unsigned long long byteLength = (unsigned long long)GetBytesPerComponent() * (unsigned long long)count;
+        unsigned long long byteLength = count > 0
+            ? (unsigned long long)GetStride() * (unsigned long long)(count - 1) + (unsigned long long)GetElementSize()
+            : 0;
 
         // handle integer overflow
         if (byteLength < count) {
@@ -914,36 +946,40 @@ inline void Accessor::Read(Value &obj, Asset &r) {
         ReadMember(*sparseValue, "count", sparse->count);
 
         // indices
-        if (Value *indicesValue = FindObject(*sparseValue, "indices")) {
-            //indices bufferView
-            Value *indiceViewID = FindUInt(*indicesValue, "bufferView");
-            if (!indiceViewID) {
-                throw DeadlyImportError("A bufferView value is required, when reading ", id.c_str(), name.empty() ? "" : " (" + name + ")");
-            }
-            sparse->indices = r.bufferViews.Retrieve(indiceViewID->GetUint());
-            //indices byteOffset
-            sparse->indicesByteOffset = MemberOrDefault(*indicesValue, "byteOffset", size_t(0));
-            //indices componentType
-            sparse->indicesType = MemberOrDefault(*indicesValue, "componentType", ComponentType_BYTE);
-            //sparse->indices->Read(*indicesValue, r);
-        } else {
-            // indicesType
+        Value *indicesValue = FindObject(*sparseValue, "indices");
+        if (!indicesValue) {
+            throw DeadlyImportError("Invalid sparse accessor: missing required 'indices' object.");
+        }
+        
+        // indices bufferView
+        Value *indiceViewID = FindUInt(*indicesValue, "bufferView");
+        if (!indiceViewID) {
+            throw DeadlyImportError("A bufferView value is required, when reading ", id.c_str(), name.empty() ? "" : " (" + name + ")");
+        }
+        sparse->indices = r.bufferViews.Retrieve(indiceViewID->GetUint());
+        // indices byteOffset
+        sparse->indicesByteOffset = MemberOrDefault(*indicesValue, "byteOffset", size_t(0));
+        // indices componentType
+        sparse->indicesType = MemberOrDefault(*indicesValue, "componentType", ComponentType_BYTE);
+
+        if (!FindUInt(*indicesValue, "componentType")) {
             sparse->indicesType = MemberOrDefault(*sparseValue, "componentType", ComponentType_UNSIGNED_SHORT);
         }
 
-        // value
-        if (Value *valuesValue = FindObject(*sparseValue, "values")) {
-            //value bufferView
-            Value *valueViewID = FindUInt(*valuesValue, "bufferView");
-            if (!valueViewID) {
-                throw DeadlyImportError("A bufferView value is required, when reading ", id.c_str(), name.empty() ? "" : " (" + name + ")");
-            }
-            sparse->values = r.bufferViews.Retrieve(valueViewID->GetUint());
-            //value byteOffset
-            sparse->valuesByteOffset = MemberOrDefault(*valuesValue, "byteOffset", size_t(0));
-            //sparse->values->Read(*valuesValue, r);
+        // values
+        Value *valuesValue = FindObject(*sparseValue, "values");
+        if (!valuesValue) {
+            throw DeadlyImportError("Invalid sparse accessor: missing required 'values' object.");
         }
 
+        // value bufferView
+        Value *valueViewID = FindUInt(*valuesValue, "bufferView");
+        if (!valueViewID) {
+            throw DeadlyImportError("A bufferView value is required, when reading ", id.c_str(), name.empty() ? "" : " (" + name + ")");
+        }
+        sparse->values = r.bufferViews.Retrieve(valueViewID->GetUint());
+        // value byteOffset
+        sparse->valuesByteOffset = MemberOrDefault(*valuesValue, "byteOffset", size_t(0));
 
         const unsigned int elementSize = GetElementSize();
         const size_t dataSize = count * elementSize;
@@ -954,13 +990,13 @@ inline void Accessor::Read(Value &obj, Asset &r) {
                 throw DeadlyImportError("Invalid buffer when reading ", id.c_str(), name.empty() ? "" : " (" + name + ")");
             }
             sparse->PopulateData(dataSize, bufferViewPointer);
-        }
-        else {
+        } else {
             sparse->PopulateData(dataSize, nullptr);
         }
         sparse->PatchData(elementSize);
     }
 }
+
 
 inline unsigned int Accessor::GetNumComponents() {
     return AttribType::GetNumComponents(type);
@@ -1012,7 +1048,15 @@ inline size_t Accessor::GetMaxByteSize() {
     if (decodedBuffer)
         return decodedBuffer->byteLength;
 
-    return (bufferView ? bufferView->byteLength : sparse->data.size());
+    if (sparse) {
+        return sparse->data.size();
+    }
+
+    if (bufferView) {
+        return byteOffset <= bufferView->byteLength ? bufferView->byteLength - byteOffset : 0;
+    }
+
+    return 0;
 }
 
 template <class T>
@@ -1036,21 +1080,27 @@ size_t Accessor::ExtractData(T *&outData, const std::vector<unsigned int> *remap
 
     const size_t maxSize = GetMaxByteSize();
 
+    if (elemSize > maxSize) {
+        throw DeadlyImportError("GLTF: elemSize ", elemSize, " > maxSize ", maxSize, " in ", getContextForErrorMessages(id, name));
+    }
+
+    const size_t maxCount = (maxSize - elemSize) / stride + 1;
+
+    if (count > maxCount) {
+        throw DeadlyImportError("GLTF: count ", count, " > maxCount ", maxCount, " in ", getContextForErrorMessages(id, name));
+    }
+
     outData = new T[usedCount];
 
     if (remappingIndices != nullptr) {
-        const unsigned int maxIndexCount = static_cast<unsigned int>(maxSize / stride);
         for (size_t i = 0; i < usedCount; ++i) {
             size_t srcIdx = (*remappingIndices)[i];
-            if (srcIdx >= maxIndexCount) {
-                throw DeadlyImportError("GLTF: index*stride ", (srcIdx * stride), " > maxSize ", maxSize, " in ", getContextForErrorMessages(id, name));
+            if (srcIdx >= count) {
+                throw DeadlyImportError("GLTF: index ", srcIdx, " >= count ", count, " in ", getContextForErrorMessages(id, name));
             }
             memcpy(outData + i, data + srcIdx * stride, elemSize);
         }
     } else { // non-indexed cases
-        if (usedCount * stride > maxSize) {
-            throw DeadlyImportError("GLTF: count*stride ", (usedCount * stride), " > maxSize ", maxSize, " in ", getContextForErrorMessages(id, name));
-        }
         if (stride == elemSize && targetElemSize == elemSize) {
             memcpy(outData, data, totalSize);
         } else {
@@ -1224,6 +1274,13 @@ inline void Texture::Read(Value &obj, Asset &r) {
     if (Value *extensions = FindObject(obj, "extensions")) {
         if (r.extensionsUsed.KHR_texture_basisu) {
             if (Value *curBasisU = FindObject(*extensions, "KHR_texture_basisu")) {
+
+                if (Value *sourceVal = FindUInt(*curBasisU, "source")) {
+                    source = r.images.Retrieve(sourceVal->GetUint());
+                }
+            }
+        } else if(r.extensionsUsed.EXT_texture_webp) {
+            if (Value *curBasisU = FindObject(*extensions, "EXT_texture_webp")) {
 
                 if (Value *sourceVal = FindUInt(*curBasisU, "source")) {
                     source = r.images.Retrieve(sourceVal->GetUint());
@@ -1821,6 +1878,37 @@ inline void Skin::Read(Value &obj, Asset &r) {
             }
         }
     }
+
+    // Validate inverseBindMatrices accessor per glTF 2.0 spec
+    if (inverseBindMatrices) {
+        if (inverseBindMatrices->type != AttribType::MAT4) {
+            throw DeadlyImportError("GLTF: inverseBindMatrices accessor must have MAT4 type");
+        }
+        if (inverseBindMatrices->componentType != ComponentType_FLOAT) {
+            throw DeadlyImportError("GLTF: inverseBindMatrices accessor must have FLOAT componentType");
+        }
+        if (inverseBindMatrices->count < jointNames.size()) {
+            throw DeadlyImportError("GLTF: inverseBindMatrices accessor count must be >= number of joints");
+        }
+
+        // Validate that the fourth row of each matrix is [0, 0, 0, 1]
+        uint8_t *ptr = inverseBindMatrices->GetPointer();
+        if (ptr) {
+            //const size_t stride = inverseBindMatrices->GetStride();
+            const size_t elemSize = inverseBindMatrices->GetElementSize();
+            const size_t stride = inverseBindMatrices->sparse ? elemSize : inverseBindMatrices->GetStride();
+            const size_t requiredSize = inverseBindMatrices->count == 0 ? 0 : (inverseBindMatrices->count - 1) * stride + elemSize;
+            if (inverseBindMatrices->GetMaxByteSize() < requiredSize) {
+                throw DeadlyImportError("GLTF: inverseBindMatrices accessor data is out of range");
+            }
+            for (size_t i = 0; i < inverseBindMatrices->count; ++i) {
+                const float *m = reinterpret_cast<const float *>(ptr + i * stride);
+                if (m[3] != 0.0f || m[7] != 0.0f || m[11] != 0.0f || m[15] != 1.0f) {
+                    throw DeadlyImportError("GLTF: inverseBindMatrices[", i, "] fourth row must be [0, 0, 0, 1]");
+                }
+            }
+        }
+    }
 }
 
 inline void Animation::Read(Value &obj, Asset &r) {
@@ -2157,6 +2245,7 @@ inline void Asset::ReadExtensionsRequired(Document &doc) {
 
     CHECK_REQUIRED_EXT(KHR_draco_mesh_compression);
     CHECK_REQUIRED_EXT(KHR_texture_basisu);
+    CHECK_REQUIRED_EXT(EXT_texture_webp);
 
 #undef CHECK_REQUIRED_EXT
 }
@@ -2187,6 +2276,7 @@ inline void Asset::ReadExtensionsUsed(Document &doc) {
     CHECK_EXT(KHR_materials_anisotropy);
     CHECK_EXT(KHR_draco_mesh_compression);
     CHECK_EXT(KHR_texture_basisu);
+    CHECK_EXT(EXT_texture_webp);
 
 #undef CHECK_EXT
 }
@@ -2206,29 +2296,27 @@ inline IOStream *Asset::OpenFile(const std::string &path, const char *mode, bool
 
 inline std::string Asset::FindUniqueID(const std::string &str, const char *suffix) {
     std::string id = str;
-
-    if (!id.empty()) {
-        if (mUsedIds.find(id) == mUsedIds.end()){
-            mUsedNamesMap[id] = 0;
+    int n = 1;
+    if(!id.empty()) {
+        n = lastUsedID[id];
+        if(!n) {
+            lastUsedID[id] = n+1;
             return id;
         }
-
         id += "_";
     }
 
-    id += suffix;
-
-    Asset::IdMap::iterator it = mUsedIds.find(id);
-    if (it == mUsedIds.end()) {
-        mUsedNamesMap[id] = 0;
-        return id;
+    if(suffix) {
+        id += suffix;
+        n = lastUsedID[id];
+        if(!n) {
+            lastUsedID[id] = n+1;
+            return id;
+        }
     }
 
-    auto key = id;
-    id += "_" + std::to_string(mUsedNamesMap[key]);
-    mUsedNamesMap[key] = mUsedNamesMap[key] + 1;
-
-    return id;
+    lastUsedID[id] = n+1;
+    return id + "_" + std::to_string(n-1);
 }
 
 #if _MSC_VER

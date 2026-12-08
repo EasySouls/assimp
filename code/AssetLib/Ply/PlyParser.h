@@ -2,7 +2,7 @@
 Open Asset Import Library (assimp)
 ----------------------------------------------------------------------
 
-Copyright (c) 2006-2025, assimp team
+Copyright (c) 2006-2026, assimp team
 
 All rights reserved.
 
@@ -168,6 +168,32 @@ enum ESemantic {
     //! opacity between 0 and 1
     EST_Opacity,
 
+    /************* Gaussians's Properties ****************/
+
+    //! sh coeff for each channel (0-2)
+    EST_GaussianDC0,
+    EST_GaussianDC1,
+    EST_GaussianDC2,
+
+    //! scale of the gaussian
+    EST_GaussianScale0,
+    EST_GaussianScale1,
+    EST_GaussianScale2,
+
+    //! rotation of the gaussian
+    EST_GaussianRot0,
+    EST_GaussianRot1,
+    EST_GaussianRot2,
+    EST_GaussianRot3,
+
+    //! rest of the coeff for each channel (0-44)
+    EST_GaussianRest,
+
+    //! final rest of the coeff for each channel
+    EST_GaussianRestFinal = EST_GaussianRest + 44,
+
+    /******** End of Gaussians's Properties **************/
+
     //! Marks invalid entries
     EST_INVALID
 };
@@ -291,16 +317,13 @@ public:
 // ---------------------------------------------------------------------------------
 /** \brief Instance of a property in a PLY file
  */
-class PropertyInstance
-{
+class PropertyInstance {
 public:
-
     //! Default constructor
     PropertyInstance() AI_NO_EXCEPT = default;
 
     union ValueUnion
     {
-
         //! uInt32 representation of the property. All
         // uint types are automatically converted to uint32
         uint32_t iUInt;
@@ -351,9 +374,11 @@ public:
     static TYPE ConvertTo(ValueUnion v, EDataType eType);
 };
 
+using PropertyInstVec = std::vector<PropertyInstance::ValueUnion>;
+
 // ---------------------------------------------------------------------------------
-/** \brief Class for an element instance in a PLY file
- */
+/// @brief Class for an element instance in a PLY file
+// ---------------------------------------------------------------------------------
 class ElementInstance {
 public:
     //! Default constructor
@@ -374,20 +399,18 @@ public:
 };
 
 // ---------------------------------------------------------------------------------
-/** \brief Class for an element instance list in a PLY file
- */
-class ElementInstanceList
-{
+/// @brief Class for an element instance list in a PLY file
+// ---------------------------------------------------------------------------------
+class ElementInstanceList {
 public:
-
-    //! Default constructor
+    /// Default constructor
     ElementInstanceList() AI_NO_EXCEPT = default;
 
-    //! List of all element instances
+    /// List of all element instances
     std::vector< ElementInstance > alInstances;
 
     // -------------------------------------------------------------------
-    //! Parse an element instance list
+    /// Parse an element instance list
     static bool ParseInstanceList(IOStreamBuffer<char> &streamBuffer, std::vector<char> &buffer,
         const Element* pcElement, ElementInstanceList* p_pcOut, PLYImporter* loader);
 
@@ -400,17 +423,15 @@ public:
 /** \brief Class to represent the document object model of an ASCII or binary
  * (both little and big-endian) PLY file
  */
-class DOM
-{
+class DOM {
 public:
-
-    //! Default constructor
+    /// Default constructor
     DOM() AI_NO_EXCEPT = default;
 
 
-    //! Contains all elements of the file format
+    /// Contains all elements of the file format
     std::vector<Element> alElements;
-    //! Contains the real data of each element's instance list
+    /// Contains the real data of each element's instance list
     std::vector<ElementInstanceList> alElementData;
 
     //! Parse the DOM for a PLY file. The input string is assumed
@@ -426,6 +447,8 @@ public:
     static bool SkipLine(std::vector<char> &buffer);
 
     static bool TokenMatch(std::vector<char> &buffer, const char* token, unsigned int len);
+
+    static bool GaussianTokenMatch(std::vector<char> &buffer, const char* token, unsigned int len, unsigned int real_len, int &indexOut);
 
     static bool SkipSpacesAndLineEnd(std::vector<char> &buffer);
 
@@ -446,11 +469,8 @@ private:
 
 // ---------------------------------------------------------------------------------
 template <typename TYPE>
-inline TYPE PLY::PropertyInstance::ConvertTo(
-    PLY::PropertyInstance::ValueUnion v, PLY::EDataType eType)
-{
-    switch (eType)
-    {
+inline TYPE PLY::PropertyInstance::ConvertTo(PLY::PropertyInstance::ValueUnion v, PLY::EDataType eType) {
+    switch (eType) {
     case EDT_Float:
         return (TYPE)v.fFloat;
     case EDT_Double:

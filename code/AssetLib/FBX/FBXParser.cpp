@@ -2,7 +2,7 @@
 Open Asset Import Library (assimp)
 ----------------------------------------------------------------------
 
-Copyright (c) 2006-2025, assimp team
+Copyright (c) 2006-2026, assimp team
 
 All rights reserved.
 
@@ -57,6 +57,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <assimp/DefaultLogger.hpp>
 
 #include <iostream>
+#include <new>
 
 using namespace Assimp;
 using namespace Assimp::FBX;
@@ -90,6 +91,29 @@ namespace {
             ParseError(message, *token);
         }
         ParseError(message);
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Destroy all elements currently held by a scope's element map. Used when
+    // the Scope constructor throws, because the destructor will not run.
+    void DestroyScopeElements(ElementMap& elements)
+    {
+        for (const auto &v : elements) {
+            delete_Element(v.second);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Insert an element into a scope's element map. If the insertion throws,
+    // the element is destroyed because the map does not own it yet.
+    void InsertScopeElement(ElementMap& elements, const std::string& key, Element* element)
+    {
+        try {
+            elements.insert(ElementMap::value_type(key, element));
+        } catch (const std::bad_alloc &) {
+            delete_Element(element);
+            throw;
+        }
     }
 
     // Initially, we did reinterpret_cast, breaking strict aliasing rules.
@@ -144,15 +168,19 @@ Element::Element(const Token& key_token, Parser& parser) :
         }
 
         if (n->Type() == TokenType_OPEN_BRACKET) {
-            compound = new_Scope(parser);
+            auto *scope = new_Scope(parser);
 
             // current token should be a TOK_CLOSE_BRACKET
             n = parser.CurrentToken();
             ai_assert(n);
 
             if (n->Type() != TokenType_CLOSE_BRACKET) {
+                // free the fully built scope before propagating the error;
+                // the element dtor will not run for a partially constructed object
+                delete_Scope(scope);
                 ParseError("expected closing bracket",n);
             }
+            compound = scope;
 
             parser.AdvanceToNextToken();
             return;
@@ -187,30 +215,40 @@ Scope::Scope(Parser& parser,bool topLevel)
     }
 
     // note: empty scopes are allowed
-    while(n->Type() != TokenType_CLOSE_BRACKET) {
-        if (n->Type() != TokenType_KEY) {
-            ParseError("unexpected token, expected TOK_KEY",n);
-        }
+    try {
+        while(n->Type() != TokenType_CLOSE_BRACKET) {
+            if (n->Type() != TokenType_KEY) {
+                ParseError("unexpected token, expected TOK_KEY",n);
+            }
 
-        const std::string& str = n->StringContents();
-        if (str.empty()) {
-            ParseError("unexpected content: empty string.");
-        }
+            const std::string& str = n->StringContents();
+            if (str.empty()) {
+                ParseError("unexpected content: empty string.");
+            }
 
-        auto *element = new_Element(*n, parser);
+            auto *element = new_Element(*n, parser);
 
-        // Element() should stop at the next Key token (or right after a Close token)
-        n = parser.CurrentToken();
-        if (n == nullptr) {
-            if (topLevel) {
-                elements.insert(ElementMap::value_type(str, element));
+            // Element() should stop at the next Key token (or right after a Close token)
+            n = parser.CurrentToken();
+            if (n == nullptr && !topLevel) {
+                delete_Element(element);
+                ParseError("unexpected end of file",parser.LastToken());
+            }
+
+            InsertScopeElement(elements, str, element);
+
+            if (n == nullptr) {
                 return;
             }
-            delete_Element(element);
-            ParseError("unexpected end of file",parser.LastToken());
-        } else {
-            elements.insert(ElementMap::value_type(str, element));
         }
+    } catch (const DeadlyImportError &) {
+        // run the destructors of the elements inserted so far; the scope dtor
+        // will not run because the constructor threw
+        DestroyScopeElements(elements);
+        throw;
+    } catch (const std::bad_alloc &) {
+        DestroyScopeElements(elements);
+        throw;
     }
 }
 
@@ -365,10 +403,14 @@ float ParseTokenAsFloat(const Token& t, const char*& err_out)
         }
 
         if (data[0] == 'F') {
-            return SafeParse<float>(data+1, t.end());
+            BE_NCONST float id = SafeParse<float>(data+1, t.end());
+            AI_SWAP4(id);
+            return id;
         }
         else {
-            return static_cast<float>( SafeParse<double>(data+1, t.end()) );
+            BE_NCONST double id = SafeParse<double>(data+1, t.end());
+            AI_SWAP8(id);
+            return static_cast<float>(id);
         }
     }
 
@@ -530,7 +572,7 @@ void ReadBinaryDataArrayHead(const char*& data, const char* end, char& type, uin
 // ------------------------------------------------------------------------------------------------
 // read binary data array, assume cursor points to the 'compression mode' field (i.e. behind the header)
 void ReadBinaryDataArray(char type, uint32_t count, const char*& data, const char* end,
-        std::vector<char>& buff, const Element& /*el*/) {
+        std::vector<char>& buff, const Element& el) {
     BE_NCONST uint32_t encmode = SafeParse<uint32_t>(data, end);
     AI_SWAP4(encmode);
     data += 4;
@@ -560,7 +602,16 @@ void ReadBinaryDataArray(char type, uint32_t count, const char*& data, const cha
             ai_assert(false);
     };
 
-    const uint32_t full_length = stride * count;
+    // Validate that count does not cause excessive allocation
+    const uint64_t full_length64 = static_cast<uint64_t>(stride) * count;
+    if (full_length64 > SIZE_MAX || full_length64 > AI_MAX_ALLOC(char)) {
+        ParseError("binary data array too large", &el);
+    }
+    if (encmode == 0 && full_length64 != static_cast<uint64_t>(comp_len)) {
+        ParseError("binary data array length mismatch", &el);
+    }
+
+    const auto full_length = static_cast<uint32_t>(full_length64);
     buff.resize(full_length);
 
     if(encmode == 0) {
@@ -637,9 +688,15 @@ void ParseVectorDataArray(std::vector<aiVector3D>& out, const Element& el)
         if (type == 'd') {
             const double* d = reinterpret_cast<const double*>(&buff[0]);
             for (unsigned int i = 0; i < count3; ++i, d += 3) {
-                out.emplace_back(static_cast<ai_real>(d[0]),
-                    static_cast<ai_real>(d[1]),
-                    static_cast<ai_real>(d[2]));
+                BE_NCONST double val1 = d[0];
+                BE_NCONST double val2 = d[1];
+                BE_NCONST double val3 = d[2];
+                AI_SWAP8(val1);
+                AI_SWAP8(val2);
+                AI_SWAP8(val3);
+                out.emplace_back(static_cast<ai_real>(val1),
+                    static_cast<ai_real>(val2),
+                    static_cast<ai_real>(val3));
             }
             // for debugging
             /*for ( size_t i = 0; i < out.size(); i++ ) {
@@ -652,7 +709,13 @@ void ParseVectorDataArray(std::vector<aiVector3D>& out, const Element& el)
         else if (type == 'f') {
             const float* f = reinterpret_cast<const float*>(&buff[0]);
             for (unsigned int i = 0; i < count3; ++i, f += 3) {
-                out.emplace_back(f[0],f[1],f[2]);
+                BE_NCONST float val1 = f[0];
+                BE_NCONST float val2 = f[1];
+                BE_NCONST float val3 = f[2];
+                AI_SWAP4(val1);
+                AI_SWAP4(val2);
+                AI_SWAP4(val3);
+                out.emplace_back(val1,val2,val3);
             }
         }
 
@@ -726,16 +789,32 @@ void ParseVectorDataArray(std::vector<aiColor4D>& out, const Element& el)
         if (type == 'd') {
             const double* d = reinterpret_cast<const double*>(&buff[0]);
             for (unsigned int i = 0; i < count4; ++i, d += 4) {
-                out.emplace_back(static_cast<float>(d[0]),
-                    static_cast<float>(d[1]),
-                    static_cast<float>(d[2]),
-                    static_cast<float>(d[3]));
+                BE_NCONST double val1 = d[0];
+                BE_NCONST double val2 = d[1];
+                BE_NCONST double val3 = d[2];
+                BE_NCONST double val4 = d[3];
+                AI_SWAP8(val1);
+                AI_SWAP8(val2);
+                AI_SWAP8(val3);
+                AI_SWAP8(val4);
+                out.emplace_back(static_cast<float>(val1),
+                    static_cast<float>(val2),
+                    static_cast<float>(val3),
+                    static_cast<float>(val4));
             }
         }
         else if (type == 'f') {
             const float* f = reinterpret_cast<const float*>(&buff[0]);
             for (unsigned int i = 0; i < count4; ++i, f += 4) {
-                out.emplace_back(f[0],f[1],f[2],f[3]);
+                BE_NCONST float val1 = f[0];
+                BE_NCONST float val2 = f[1];
+                BE_NCONST float val3 = f[2];
+                BE_NCONST float val4 = f[3];
+                AI_SWAP4(val1);
+                AI_SWAP4(val2);
+                AI_SWAP4(val3);
+                AI_SWAP4(val4);
+                out.emplace_back(val1,val2,val3,val4);
             }
         }
         return;
@@ -807,13 +886,21 @@ void ParseVectorDataArray(std::vector<aiVector2D>& out, const Element& el) {
         if (type == 'd') {
             const double* d = reinterpret_cast<const double*>(&buff[0]);
             for (unsigned int i = 0; i < count2; ++i, d += 2) {
-                out.emplace_back(static_cast<float>(d[0]),
-                    static_cast<float>(d[1]));
+                BE_NCONST double val1 = d[0];
+                BE_NCONST double val2 = d[1];
+                AI_SWAP8(val1);
+                AI_SWAP8(val2);
+                out.emplace_back(static_cast<float>(val1),
+                    static_cast<float>(val2));
             }
         } else if (type == 'f') {
             const float* f = reinterpret_cast<const float*>(&buff[0]);
             for (unsigned int i = 0; i < count2; ++i, f += 2) {
-                out.emplace_back(f[0],f[1]);
+                BE_NCONST float val1 = f[0];
+                BE_NCONST float val2 = f[1];
+                AI_SWAP4(val1);
+                AI_SWAP4(val2);
+                out.emplace_back(val1,val2);
             }
         }
 
@@ -938,13 +1025,17 @@ void ParseVectorDataArray(std::vector<float>& out, const Element& el)
         if (type == 'd') {
             const double* d = reinterpret_cast<const double*>(&buff[0]);
             for (unsigned int i = 0; i < count; ++i, ++d) {
-                out.push_back(static_cast<float>(*d));
+                BE_NCONST double val = *d;
+                AI_SWAP8(val);
+                out.push_back(static_cast<float>(val));
             }
         }
         else if (type == 'f') {
             const float* f = reinterpret_cast<const float*>(&buff[0]);
             for (unsigned int i = 0; i < count; ++i, ++f) {
-                out.push_back(*f);
+                BE_NCONST float val = *f;
+                AI_SWAP4(val);
+                out.push_back(val);
             }
         }
 

@@ -3,7 +3,7 @@
 Open Asset Import Library (assimp)
 ---------------------------------------------------------------------------
 
-Copyright (c) 2006-2025, assimp team
+Copyright (c) 2006-2026, assimp team
 
 All rights reserved.
 
@@ -80,6 +80,18 @@ static constexpr aiImporterDesc desc = {
 // Recursive parsing of LWS files
 namespace {
     constexpr int MAX_DEPTH = 1000; // Define the maximum depth allowed
+
+    // Validate a file-provided pre/post behaviour value before casting it to
+    // the enum; out-of-range values would otherwise produce an invalid enum.
+    LWO::PrePostBehaviour GetValidatedPrePostBehaviour(const char *&c) {
+        const char *const before = c;
+        const unsigned int behaviour = strtoul10(c, &c);
+        if (c == before || behaviour > LWO::PrePostBehaviour_Linear) {
+            ASSIMP_LOG_WARN("LWS: Unknown pre/post behaviour, defaulting to constant");
+            return LWO::PrePostBehaviour_Constant;
+        }
+        return static_cast<LWO::PrePostBehaviour>(behaviour);
+    }
 }
 
 void LWS::Element::Parse(const char *&buffer, const char *end, int depth) {
@@ -208,9 +220,9 @@ void LWSImporter::ReadEnvelope(const LWS::Element &dad, LWO::Envelope &fill) {
 
             float f;
             SkipSpaces(&c, end);
-            c = fast_atoreal_move<float>(c, key.value);
+            c = fast_atoreal_move(c, key.value);
             SkipSpaces(&c, end);
-            c = fast_atoreal_move<float>(c, f);
+            c = fast_atoreal_move(c, f);
 
             key.time = f;
 
@@ -242,13 +254,13 @@ void LWSImporter::ReadEnvelope(const LWS::Element &dad, LWO::Envelope &fill) {
             }
             for (unsigned int i = 0; i < num; ++i) {
                 SkipSpaces(&c, end);
-                c = fast_atoreal_move<float>(c, key.params[i]);
+                c = fast_atoreal_move(c, key.params[i]);
             }
         } else if ((*it).tokens[0] == "Behaviors") {
             SkipSpaces(&c, end);
-            fill.pre = (LWO::PrePostBehaviour)strtoul10(c, &c);
+            fill.pre = GetValidatedPrePostBehaviour(c);
             SkipSpaces(&c, end);
-            fill.post = (LWO::PrePostBehaviour)strtoul10(c, &c);
+            fill.post = GetValidatedPrePostBehaviour(c);
         }
     }
 }
@@ -284,11 +296,11 @@ void LWSImporter::ReadEnvelope_Old(std::list<LWS::Element>::const_iterator &it,c
 
             // parse value and time, skip the rest for the moment.
             LWO::Key key;
-            const char *c = fast_atoreal_move<float>((*it).tokens[0].c_str(), key.value);
+            const char *c = fast_atoreal_move((*it).tokens[0].c_str(), key.value);
             const char *end = c + (*it).tokens[0].size();
             SkipSpaces(&c, end);
             float f;
-            fast_atoreal_move<float>((*it).tokens[0].c_str(), f);
+            fast_atoreal_move((*it).tokens[0].c_str(), f);
             key.time = f;
 
             envl.keys.emplace_back(key);
@@ -524,6 +536,10 @@ void LWSImporter::InternReadFile(const std::string &pFile, aiScene *pScene, IOSy
     bool motion_file = false;
     std::list<LWS::Element>::const_iterator it = root.children.begin();
 
+    if (it == root.children.end()) {
+        throw DeadlyImportError("LWS: Not a LightWave scene, no elements found");
+    }
+
     if ((*it).tokens[0] == "LWMO") {
         motion_file = true;
     }
@@ -536,8 +552,7 @@ void LWSImporter::InternReadFile(const std::string &pFile, aiScene *pScene, IOSy
     ++it;
 
     if (it == root.children.end() || (*it).tokens[0].empty()) {
-        ASSIMP_LOG_ERROR("Invalid LWS file detectedm abort import.");
-        return;
+        throw DeadlyImportError("LWS: Missing file format version");
     }
     unsigned int version = strtoul10((*it).tokens[0].c_str());
     ASSIMP_LOG_INFO("LWS file format version is ", (*it).tokens[0]);
@@ -694,9 +709,9 @@ void LWSImporter::InternReadFile(const std::string &pFile, aiScene *pScene, IOSy
                 for (std::list<LWO::Envelope>::iterator envelopeIt = nodes.back().channels.begin(); envelopeIt != nodes.back().channels.end(); ++envelopeIt) {
                     // two ints per envelope
                     LWO::Envelope &env = *envelopeIt;
-                    env.pre = (LWO::PrePostBehaviour)strtoul10(c, &c);
+                    env.pre = GetValidatedPrePostBehaviour(c);
                     SkipSpaces(&c, end);
-                    env.post = (LWO::PrePostBehaviour)strtoul10(c, &c);
+                    env.post = GetValidatedPrePostBehaviour(c);
                     SkipSpaces(&c, end);
                 }
             }
@@ -775,7 +790,7 @@ void LWSImporter::InternReadFile(const std::string &pFile, aiScene *pScene, IOSy
                     ASSIMP_LOG_ERROR("LWS: envelopes for  LightIntensity not supported, set to 1.0");
                     nodes.back().lightIntensity = (ai_real)1.0;
                 } else {
-                    fast_atoreal_move<float>(c, nodes.back().lightIntensity);
+                    fast_atoreal_move(c, nodes.back().lightIntensity);
                 }
             }
         }
@@ -816,11 +831,11 @@ void LWSImporter::InternReadFile(const std::string &pFile, aiScene *pScene, IOSy
             if (nodes.empty() || nodes.back().type != LWS::NodeDesc::LIGHT) {
                 ASSIMP_LOG_ERROR("LWS: Unexpected keyword: \'LightColor\'");
             } else {
-                c = fast_atoreal_move<float>(c, (float &)nodes.back().lightColor.r);
+                c = fast_atoreal_move(c, nodes.back().lightColor.r);
                 SkipSpaces(&c, end);
-                c = fast_atoreal_move<float>(c, (float &)nodes.back().lightColor.g);
+                c = fast_atoreal_move(c, nodes.back().lightColor.g);
                 SkipSpaces(&c, end);
-                c = fast_atoreal_move<float>(c, (float &)nodes.back().lightColor.b);
+                c = fast_atoreal_move(c, nodes.back().lightColor.b);
             }
         }
 
@@ -829,11 +844,11 @@ void LWSImporter::InternReadFile(const std::string &pFile, aiScene *pScene, IOSy
             if (nodes.empty()) {
                 ASSIMP_LOG_ERROR("LWS: Unexpected keyword: \'PivotPosition\'");
             } else {
-                c = fast_atoreal_move<float>(c, (float &)nodes.back().pivotPos.x);
+                c = fast_atoreal_move(c, nodes.back().pivotPos.x);
                 SkipSpaces(&c, end);
-                c = fast_atoreal_move<float>(c, (float &)nodes.back().pivotPos.y);
+                c = fast_atoreal_move(c, nodes.back().pivotPos.y);
                 SkipSpaces(&c, end);
-                c = fast_atoreal_move<float>(c, (float &)nodes.back().pivotPos.z);
+                c = fast_atoreal_move(c, nodes.back().pivotPos.z);
                 // Mark pivotPos as set
                 nodes.back().isPivotSet = true;
             }
